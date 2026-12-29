@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 圓桌</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="panel" aria-label="討論設定">
+  <h1>AI 圓桌</h1>
+  <section>
+    <h2>與會者</h2>
+    <div id="agents"></div>
+    <button id="test" type="button" class="primary">測試連線並開場</button>
+    <button id="recheck" type="button">重新檢查登入</button>
+  </section>
+  <section>
+    <h2>討論方式</h2>
+    <label class="row">輪數上限 <input id="rounds" type="number" min="1" max="10"></label>
+    <label class="row">發言長度
+      <select id="length"><option value="short">簡短</option><option value="medium">適中</option><option value="long">詳細</option></select></label>
+    <label class="check"><input id="blind" type="checkbox"><span>第一輪獨立作答<small>先不看彼此的答案，避免被帶著走</small></span></label>
+    <label class="check"><input id="early" type="checkbox"><span>沒有新論點就提早結束<small>輪數只是上限，不一定會跑滿</small></span></label>
+    <label class="check"><input id="auto" type="checkbox"><span>結束後整理共識與分歧</span></label>
+  </section>
+  <section>
+    <h2>記憶</h2>
+    <select id="memwho" aria-label="選擇記憶"><option value="shared">共用記憶（大家都看得到）</option><option value="claude">只給 Claude</option><option value="chatgpt">只給 ChatGPT</option><option value="gemini">只給 Gemini</option><option value="grok">只給 Grok</option></select>
+    <button id="memask" type="button">複製提問，貼到網頁版</button>
+    <textarea id="memtext" rows="5" placeholder="把網頁版整理好的記憶貼在這裡" aria-label="記憶內容"></textarea>
+    <button id="memsave" type="button">儲存記憶</button>
+  </section>
+  <section class="foot">
+    <p id="cost"></p>
+    <button id="export" type="button">匯出紀錄</button>
+    <button id="clear" type="button">開始新討論</button>
+  </section>
+</aside>
+<main>
+  <header>
+    <button id="menu" type="button" aria-expanded="false" aria-controls="panel">設定</button>
+    <ol id="seats" aria-label="發言順序"></ol>
+    <div id="controls">
+      <button id="pause" type="button">暫停</button>
+      <button id="stop" type="button">停止</button>
+      <button id="sum" type="button">整理結論</button>
+      <button id="review" type="button">送審</button>
+    </div>
+  </header>
+  <p id="notice" hidden></p>
+  <div id="log" tabindex="0" aria-label="討論內容"></div>
+  <form id="form">
+    <p id="status" role="status"></p>
+    <div id="pickbar" hidden></div>
+    <ul id="tray" aria-label="準備送出的檔案"></ul>
+    <div class="compose">
+      <button id="attach" type="button">附加檔案</button>
+      <input id="file" type="file" multiple hidden>
+      <textarea id="input" rows="1" placeholder="輸入討論題目" aria-label="訊息"></textarea>
+      <button id="send" class="primary">送出</button>
+    </div>
+    <div id="chips" aria-label="點名"></div>
+  </form>
+</main>
+<dialog id="rv" aria-labelledby="rvtitle">
+  <form method="dialog" id="rvform">
+    <h2 id="rvtitle">送審程式改動</h2>
+    <label>專案資料夾<input id="rvdir" type="text" spellcheck="false" placeholder="例如 C:\Users\user\Documents\my-project"></label>
+    <div class="rvrow">
+      <label>要看哪些改動<select id="rvsrc"><option value="work">還沒提交的修改</option><option value="commit">最近一次提交</option></select></label>
+      <button id="rvload" type="button">讀取改動</button>
+    </div>
+    <label>想請大家看什麼<input id="rvfocus" type="text" maxlength="300" placeholder="例如：聊天室的版面和好不好用"></label>
+    <p id="rvmsg" role="status"></p>
+    <ul id="rvfiles"></ul>
+    <p class="hint">想附截圖，先關掉這個視窗，用「附加檔案」或貼上，再回來送審。</p>
+    <div class="rvrow end"><button value="cancel">取消</button><button id="rvsend" type="button" class="primary" disabled>送給大家看</button></div>
+  </form>
+</dialog>
+<script src="app.js" type="module"></script>
+</body>
+</html>
