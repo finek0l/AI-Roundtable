@@ -109,18 +109,18 @@ main.drop{outline:3px dashed var(--act);outline-offset:-10px}
 #tray{margin:0 auto;max-height:32vh;overflow:auto}
 dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px 24px;width:min(640px,94vw);max-height:90dvh}
 dialog::backdrop{background:#0008}
-#rvform{padding:0;display:grid;gap:12px}
-#rvform>*{max-width:none;margin:0;width:100%}
-#rvform h2{font-size:20px}
-#rvform label:not(.pick){display:grid;gap:4px;font-size:14px}
-#rvform .rvrow{display:flex;gap:10px;align-items:end}
+#rvform,.dlg{padding:0;display:grid;gap:12px}
+#rvform>*,.dlg>*{max-width:none;margin:0;width:100%}
+#rvform h2,.dlg h2{font-size:20px}
+#rvform label:not(.pick),.dlg label:not(.pick){display:grid;gap:4px;font-size:14px}
+#rvform .rvrow,.dlg .rvrow{display:flex;gap:10px;align-items:end}
 .rvrow.end{justify-content:flex-end}
-#rvmsg{font-size:14px;color:var(--dim)}#rvmsg.bad{color:var(--warn)}
-#rvmsg:empty,#rvfiles:empty{display:none}
-#rvfiles{list-style:none;padding:0;max-height:34dvh;overflow:auto;border:1px solid var(--line);border-radius:9px;background:var(--card)}
-#rvfiles .pick{display:flex;gap:9px;padding:6px 11px;font-size:14px;align-items:baseline}
-#rvfiles .pick span{overflow-wrap:anywhere;flex:1}
-#rvfiles small,.hint{color:var(--dim);font-size:13px}
+#rvmsg,#wkmsg{font-size:14px;color:var(--dim)}#rvmsg.bad,#wkmsg.bad{color:var(--warn)}
+#rvmsg:empty,#rvfiles:empty,#wkmsg:empty,#wkfiles:empty{display:none}
+#rvfiles,.pickfiles{list-style:none;padding:0;max-height:34dvh;overflow:auto;border:1px solid var(--line);border-radius:9px;background:var(--card)}
+#rvfiles .pick,.pickfiles .pick{display:flex;gap:9px;padding:6px 11px;font-size:14px;align-items:baseline}
+#rvfiles .pick span,.pickfiles .pick span{overflow-wrap:anywhere;flex:1}
+#rvfiles small,.pickfiles small,.hint{color:var(--dim);font-size:13px}
 .picks{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .picks label{display:flex;gap:11px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 13px;cursor:pointer}
 .picks label:has(:checked){border-color:var(--act)}
@@ -128,7 +128,18 @@ dialog::backdrop{background:#0008}
 .picks div{min-width:0;overflow-wrap:anywhere}
 .picks small{display:block;color:var(--dim)}
 .picks p{margin:2px 0 0}
-#pickbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--act);border-radius:11px;padding:9px 13px;margin-bottom:9px;font-size:14px}
-#pickbar span{flex:1;min-width:180px}
-#pickbar label{display:flex;gap:6px;align-items:center}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--act);border-radius:11px;padding:9px 13px;margin-bottom:9px;font-size:14px}
+.bar span{flex:1;min-width:180px}
+.bar label{display:flex;gap:6px;align-items:center}
 .body .picks{padding:0;margin:4px 0 0}
+#wkurl{flex:1}
+#wkfiles{max-height:22dvh}
+#wktasks{display:grid;gap:10px}
+#wktasks textarea{resize:vertical}
+#wktasks b{color:var(--c)}
+.edits{display:grid;gap:7px;margin-top:9px}
+.edits details{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px 12px}
+.edits summary{cursor:pointer;font-size:14px;overflow-wrap:anywhere}
+.edits .bad summary{color:var(--warn)}
+.edits pre{white-space:pre;overflow:auto;max-height:340px;background:var(--side);border-radius:7px;padding:9px;font-size:13px;line-height:1.5;margin:6px 0}
+.edits small{color:var(--dim)}
