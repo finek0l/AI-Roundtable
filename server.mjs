@@ -96,9 +96,10 @@ const SEATS = {
     // 關掉所有工具，再加最嚴格的沙箱。
     // 討論內容放在系統提示檔：放在 --prompt-file 時，太長會被官方工具截掉中間，要它自己讀檔補齊，結果只回一句開場白。
     args: dir => ['--prompt-file', path.join(dir, 'turn.txt'), '--system-prompt-file', path.join(dir, 'prompt.txt'), '--output-format', 'json', '--no-auto-update', '--sandbox', 'strict',
-      '--disallowed-tools', GROK_TOOLS, '--permission-mode', 'dontAsk', '--disable-web-search', '--no-subagents', '--no-plan', '--max-turns', '1'],
+      // 只開放列出的工具，帳號裡多出來的工具才不會漏掉；todo_write 同時也在禁止清單，等於全部關閉
+      '--tools', 'todo_write', '--disallowed-tools', GROK_TOOLS, '--permission-mode', 'dontAsk', '--disable-web-search', '--no-subagents', '--no-plan', '--max-turns', '1'],
     pick: (args, m) => [...args, '-m', m],
-    online: args => args.filter(x => x !== '--disable-web-search').map((x, i, all) => all[i - 1] === '--disallowed-tools' ? x.replace(',web_search,web_fetch', '') : all[i - 1] === '--max-turns' ? '12' : x).concat('--allow', 'WebSearch', '--allow', 'WebFetch'),
+    online: args => args.filter(x => x !== '--disable-web-search').map((x, i, all) => all[i - 1] === '--disallowed-tools' ? x.replace(',web_search,web_fetch', '') : all[i - 1] === '--tools' ? 'web_search,web_fetch' : all[i - 1] === '--max-turns' ? '12' : x).concat('--allow', 'WebSearch', '--allow', 'WebFetch'),
     file: true,
     parse: out => {
       const j = whole(out) || whole(out.slice(0, out.lastIndexOf('}') + 1));
@@ -316,6 +317,14 @@ async function chat(req, res) {
       how = seat.legacy; ({ cut, v: prompt, n } = prepare(how));
       r = await once(how, prompt, dir); p = how.parse(r.out);
     }
+    // 想用沒開放的工具時，有些官方工具會取消整次發言。告訴它原因，再給一次機會
+    const blocked = () => `${r.err}\n${p.error || ''}`.match(/permission required: (.{1,160}?) was not run/)?.[1];
+    let stopped = !p.text && blocked();
+    if (stopped && seat.file && !ac.signal.aborted) {
+      writeFileSync(path.join(dir, 'turn.txt'), `上一次你想使用沒有開放的工具（${stopped}），所以發言被取消。這次${web ? '只能搜尋網頁和讀取網頁' : '不要使用任何工具'}，做不到的部分直接說明，並說出完整的發言內容。${work ? '請照規定的格式交出。' : ''}`, { mode: 0o600 });
+      r = await once(how, prompt, dir); p = seat.parse(r.out); stopped = !p.text && blocked();
+    }
+    if (stopped && !ac.signal.aborted) return done({ error: `${seat.name} 想用沒有開放的工具「${tidy(stopped)}」，試了兩次都被擋下` });
     if (ac.signal.aborted) return;
     if (r.missing) return done({ error: `找不到 ${seat.bin}，請先安裝 ${seat.name} 的官方工具` });
     if (p.error || typeof p.text !== 'string' || !p.text.trim()) {
