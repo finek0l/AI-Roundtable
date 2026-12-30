@@ -25,11 +25,19 @@ let calls = 0, busy = false;
 const lines = s => s.split(/\r?\n/).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } });
 const whole = s => { const t = s.trim(); try { return JSON.parse(t); } catch { return lines(t).at(-1) || null; } };
 // 模型名稱只採用官方工具回報的欄位，不問 AI 自己；沒回報就是 null
-function reportedModel(out) {
+// 工具查網頁時會叫小模型幫忙，回報裡會出現不只一個；要挑真正發言的那個，不是產出最多字的
+function mainModel(use, chosen) {
+  const names = Object.keys(use), want = chosen.toLowerCase().replace(/\[.*$/, '');
+  const hit = want && names.find(n => n.toLowerCase().includes(want));
+  if (hit) return hit;
+  const big = names.filter(n => !/haiku|flash|lite|mini|luna/i.test(n)), pool = big.length ? big : names;
+  return pool.sort((a, b) => (use[b]?.outputTokens || 0) - (use[a]?.outputTokens || 0))[0];
+}
+function reportedModel(out, chosen = '') {
   for (const j of [whole(out), ...lines(out).reverse()]) {
     if (!j || typeof j !== 'object') continue;
     const use = j.modelUsage || j.model_usage;
-    if (use && Object.keys(use).length) return Object.entries(use).sort((a, b) => (b[1]?.outputTokens || 0) - (a[1]?.outputTokens || 0))[0][0];
+    if (use && Object.keys(use).length) return mainModel(use, chosen);
     const m = j.model || j.model_id || j.message?.model || j.init?.model;
     if (typeof m === 'string' && m) return m;
   }
@@ -70,7 +78,9 @@ const SEATS = {
     args: () => ['--mode', 'plan', '--sandbox', '--input-format', 'stream-json', '--output-format', 'stream-json'],
     stdin: prompt => `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`,
     pick: (args, m) => ['--model', m, ...args],
-    // 讀網頁預設要使用者批准，圓桌裡沒人能按，所以這裡不開放；使用者可以自己在 agy 的 /permissions 允許
+    // 讀網頁預設要使用者批准，圓桌裡沒人能按。用只在這一次有效的設定允許，不會改到使用者自己的設定
+    online: (args, dir) => { const f = path.join(dir, 'web-settings.json'); writeFileSync(f, JSON.stringify({ permissions: { allow: ['read_url(*)'] } }), { mode: 0o600 }); return ['--settings', f, ...args]; },
+    models: ['models'],
     parse: out => {
       const j = lines(out).findLast(e => e.event === 'result')?.result;
       return !j ? {} : j.status && j.status !== 'SUCCESS' ? { error: String(j.error?.message || j.error || j.status) } : { text: j.response };
@@ -82,7 +92,7 @@ const SEATS = {
     },
   },
   grok: {
-    name: 'Grok', bin: 'grok', login: 'grok login', marker: path.join(HOME, '.grok', 'auth.json'), env: { GROK_MEMORY: '0' },
+    name: 'Grok', bin: 'grok', login: 'grok login', models: ['models'], marker: path.join(HOME, '.grok', 'auth.json'), env: { GROK_MEMORY: '0' },
     // 關掉所有工具，再加最嚴格的沙箱。
     // 討論內容放在系統提示檔：放在 --prompt-file 時，太長會被官方工具截掉中間，要它自己讀檔補齊，結果只回一句開場白。
     args: dir => ['--prompt-file', path.join(dir, 'turn.txt'), '--system-prompt-file', path.join(dir, 'prompt.txt'), '--output-format', 'json', '--no-auto-update', '--sandbox', 'strict',
@@ -250,6 +260,17 @@ function tidyUp(dir) {
   try { rm(); } catch { setTimeout(() => { try { rm(); } catch { /* 留給系統清理 */ } }, 10_000).unref(); }
 }
 
+// 直接問官方工具有哪些模型可用；問不到就只用內建的清單
+let modelList = null;
+async function models(res) {
+  modelList ||= Object.fromEntries(await Promise.all(Object.entries(SEATS).filter(([, s]) => s.models && locate(s.bin)).map(async ([id, s]) => {
+    const r = await exec(s, s.models, { cwd: os.tmpdir(), timeout: 20_000 });
+    const names = r.code === 0 ? r.out.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map(l => l.match(/^\s*(?:[-*•>]\s*)?([a-z][a-z0-9]*(?:[-.][a-z0-9]+)+)(?=\s|$|\()/i)?.[1]).filter(Boolean) : [];
+    return [id, [...new Set(names)].slice(0, 40)];
+  })));
+  json(res, 200, { models: modelList });
+}
+
 async function chat(req, res) {
   const body = await readBody(req);
   const seat = Object.hasOwn(SEATS, body.seat) && SEATS[body.seat];
@@ -268,7 +289,7 @@ async function chat(req, res) {
   const work = body.work === true, web = body.web === true && !!seat.online;
   const once = async (how, prompt, dir) => {
     let args = how.args(dir, prompt);
-    if (web) args = seat.online(args);
+    if (web && how === seat) args = seat.online(args, dir);
     const input = typeof how.stdin === 'function' ? how.stdin(prompt) : how.stdin ? prompt : '';
     return exec(seat, model ? seat.pick(args, model) : args, { cwd: dir, input, timeout: work ? 900_000 : web ? 600_000 : TIMEOUT, signal: ac.signal });
   };
@@ -301,7 +322,7 @@ async function chat(req, res) {
       const error = explain(seat, r, p.error);
       return done({ error, retry: !r.late && /發言失敗|想使用工具/.test(error) }); // 額度、登入、逾時不自動重試
     }
-    const seen = reportedModel(r.out);
+    const seen = reportedModel(r.out, model);
     done({ text: work ? p.text.trim() : redact(p.text.trim()).v, redacted: n, cut, model: seen || model || null, modelFrom: seen ? 'tool' : model ? 'chosen' : null });
   } catch (e) { console.error('發生錯誤：', tidy(e.message)); done({ error: '程式發生錯誤' });
   } finally { clearInterval(beat); busy = false; tidyUp(dir); }
@@ -365,6 +386,7 @@ const server = http.createServer(async (req, res) => {
       const id = url.searchParams.get('id');
       if (req.method === 'GET' && url.pathname === '/api/ping') return json(res, 200, { ok: true });
       if (req.method === 'GET' && url.pathname === '/api/seats') return await seats(res);
+      if (req.method === 'GET' && url.pathname === '/api/models') return await models(res);
       if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
       if (req.method === 'POST' && url.pathname === '/api/image') return await image(req, res);
       if (req.method === 'POST' && /^\/api\/github\/(list|files)$/.test(url.pathname)) return await githubApi(req, res, url.pathname.slice(12));
