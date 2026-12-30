@@ -15,7 +15,7 @@ const PORT = Number(process.env.PORT) || 4870;
 const HOME = os.homedir(), WIN = process.platform === 'win32';
 const MEMORY = process.env.MEMORY_DIR || path.join(DIR, 'memory');
 const MAX_CALLS = Number(process.env.MAX_CALLS) || 100;   // 每次啟動最多發言幾次，避免用光訂閱額度
-const TIMEOUT = Number(process.env.TIMEOUT_MS) || 300_000; // 單次發言最多等 5 分鐘
+const TIMEOUT = Number(process.env.TIMEOUT_MS) || 280_000; // 單次發言最多等 4 分 40 秒，要比瀏覽器的 5 分鐘上限短
 const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const TOKEN = randomBytes(24).toString('base64url');       // 每次啟動都換新的進門碼
 let calls = 0, busy = false;
@@ -227,6 +227,12 @@ async function seats(res) {
   json(res, 200, { seats: list });
 }
 
+// Windows 上檔案可能暫時被占用，刪不掉就晚點再刪，不影響發言
+function tidyUp(dir) {
+  const rm = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  try { rm(); } catch { setTimeout(() => { try { rm(); } catch { /* 留給系統清理 */ } }, 10_000).unref(); }
+}
+
 async function chat(req, res) {
   const body = await readBody(req);
   const seat = Object.hasOwn(SEATS, body.seat) && SEATS[body.seat];
@@ -262,7 +268,7 @@ async function chat(req, res) {
     }
     const seen = reportedModel(r.out);
     json(res, 200, { text: redact(p.text.trim()).v, redacted: n, cut, model: seen || model || null, modelFrom: seen ? 'tool' : model ? 'chosen' : null });
-  } finally { busy = false; rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
+  } finally { busy = false; tidyUp(dir); }
 }
 
 // 把圖片讀成文字。圖片只放在當次的暫存資料夾，用完刪除
@@ -286,7 +292,7 @@ async function image(req, res) {
     const p = seat.parse(id === 'claude' ? JSON.stringify(lines(r.out || '').findLast(e => e.type === 'result') || {}) : r.out);
     if (p.error || typeof p.text !== 'string' || !p.text.trim()) return json(res, 200, { error: explain(seat, r, p.error) });
     json(res, 200, { text: redact(p.text.trim()).v });
-  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
+  } finally { tidyUp(dir); }
 }
 
 const GIT = { bin: 'git', env: { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: '' } };
@@ -315,6 +321,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       if (req.headers['x-roundtable'] !== '1') return json(res, 403, { error: '請求不被允許' });
       const id = url.searchParams.get('id');
+      if (req.method === 'GET' && url.pathname === '/api/ping') return json(res, 200, { ok: true });
       if (req.method === 'GET' && url.pathname === '/api/seats') return await seats(res);
       if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
       if (req.method === 'POST' && url.pathname === '/api/image') return await image(req, res);
@@ -345,6 +352,10 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { console.error('發生錯誤：', tidy(e.message)); if (!res.headersSent) json(res, 500, { error: '程式發生錯誤' }); else res.end(); }
 });
 server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `連接埠 ${PORT} 已被使用，圓桌可能已經開著。請先關閉舊的視窗。` : e.message); process.exit(1); });
+server.keepAliveTimeout = 120_000; // 避免閒置連線剛好在送出時被關掉
+// 單一意外不讓整個圓桌停掉；原因會顯示在黑色視窗
+process.on('uncaughtException', e => console.error(`[${new Date().toLocaleTimeString('zh-TW')}] 意外錯誤：`, tidy(e.stack || e.message)));
+process.on('unhandledRejection', e => console.error(`[${new Date().toLocaleTimeString('zh-TW')}] 意外錯誤：`, tidy(e?.stack || e)));
 server.listen(PORT, '127.0.0.1', () => {
   const link = `http://localhost:${PORT}/enter?k=${TOKEN}`;
   console.log(`\n  AI 圓桌已啟動。瀏覽器沒有自動開啟的話，請開這個網址：\n  ${link}\n\n  這個網址只能在這台電腦使用，不要分享。要關閉程式，請按 Ctrl + C。\n`);

@@ -32,6 +32,14 @@ let ctrl = null, info = {}, testing = false, warned = '';
 const agent = id => S.agents.find(a => a.id === id);
 const active = () => S.agents.filter(a => a.on);
 const api = (url, opt = {}) => fetch(url, { ...opt, headers: { 'Content-Type': 'application/json', 'X-Roundtable': '1' } });
+// 連不上時分清楚是哪一種：expired 是程式重新啟動過，off 是程式沒在執行，ok 是只斷了一下
+async function link() {
+  for (let i = 0; i < 3; i++) {
+    try { return (await api('/api/ping')).status === 403 ? 'expired' : 'ok'; } catch { await new Promise(r => setTimeout(r, 1500)); }
+  }
+  return 'off';
+}
+const LINK = { expired: '圓桌重新啟動過，這個分頁已經失效。請改用新開的分頁，或黑色視窗裡的網址', off: '圓桌程式沒有在執行。請重新按兩下 start-windows.bat，再到新分頁按「繼續」', ok: '連線中斷了一下，請按重試' };
 const state = a => info[a.id]?.state;
 
 // 全員第一次連線成功後，由 Claude 主動開啟的話題
@@ -144,7 +152,16 @@ async function speak(item) {
   render(); scrollDown(true);
   try {
     const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, messages, files: item.review ? (S.log.find(x => x.id === item.since)?.files || []).map(({ name, text }) => ({ name, text })) : attachments() }) })).json();
-    let j = await ask();
+    let j;
+    try { j = await ask(); }
+    catch (e) { // 只是斷了一下就自動再試一次
+      if (ctrl.signal.aborted) throw e;
+      m.wait = '連線中斷，正在重新連線…'; render();
+      const l = await link();
+      if (l !== 'ok' || ctrl.signal.aborted) { e.link = l; throw e; }
+      await new Promise(ok => setTimeout(ok, 1500));
+      j = await ask();
+    }
     if (j.error && j.retry) { // 偶發失敗自動再試一次；寫回同一則，不會重複發言
       m.wait = '剛才失敗，正在重試…'; render();
       await new Promise(ok => setTimeout(ok, 1500));
@@ -155,7 +172,7 @@ async function speak(item) {
     if (j.error) { m.error = j.error; if (j.fatal || item.kick) paused = true; if (item.kick) queue = []; }
     else { m.text = j.text; m.note = [j.redacted && `送出前已遮蔽 ${j.redacted} 處疑似機密`, j.cut && '附件太長，這次只讀到部分內容'].filter(Boolean).join('，'); }
   } catch (e) {
-    m.error = ctrl.signal.aborted ? '已停止' : '連不上本機程式，請確認它還在執行';
+    m.error = ctrl.signal.aborted ? '已停止' : LINK[e.link || 'ok'];
     if (!ctrl.signal.aborted) paused = true;
   } finally {
     m.text = m.text.replace(/^\s*[\[（(]\s*#\d+[^\]）)\n]*[\]）)]\s*/, '');
