@@ -18,6 +18,7 @@
     <label class="row">輪數上限 <input id="rounds" type="number" min="1" max="10"></label>
     <label class="row">發言長度
       <select id="length"><option value="short">簡短</option><option value="medium">適中</option><option value="long">詳細</option></select></label>
+    <label class="check"><input id="web" type="checkbox"><span>允許上網查資料<small>較慢、較耗額度。Gemini 不支援</small></span></label>
     <label class="check"><input id="blind" type="checkbox"><span>第一輪獨立作答<small>先不看彼此的答案，避免被帶著走</small></span></label>
     <label class="check"><input id="early" type="checkbox"><span>沒有新論點就提早結束<small>輪數只是上限，不一定會跑滿</small></span></label>
     <label class="check"><input id="auto" type="checkbox"><span>結束後整理共識與分歧</span></label>
@@ -43,6 +44,7 @@
       <button id="pause" type="button">暫停</button>
       <button id="stop" type="button">停止</button>
       <button id="sum" type="button">整理結論</button>
+      <button id="work" type="button">分工</button>
       <button id="review" type="button">送審</button>
     </div>
   </header>
@@ -50,7 +52,8 @@
   <div id="log" tabindex="0" aria-label="討論內容"></div>
   <form id="form">
     <p id="status" role="status"></p>
-    <div id="pickbar" hidden></div>
+    <div id="workbar" class="bar" hidden></div>
+    <div id="pickbar" class="bar" hidden></div>
     <ul id="tray" aria-label="準備送出的檔案"></ul>
     <div class="compose">
       <button id="attach" type="button">附加檔案</button>
@@ -61,6 +64,19 @@
     <div id="chips" aria-label="點名"></div>
   </form>
 </main>
+<dialog id="wk" aria-labelledby="wktitle">
+  <form method="dialog" id="wkform" class="dlg">
+    <h2 id="wktitle">分工寫程式</h2>
+    <label>GitHub 專案網址（要是公開的）
+      <span class="rvrow"><input id="wkurl" type="text" spellcheck="false" placeholder="https://github.com/名字/專案"><button id="wkload" type="button">讀取</button></span></label>
+    <p id="wkmsg" role="status"></p>
+    <ul id="wkfiles" class="pickfiles"></ul>
+    <label>整體目標<input id="wkgoal" type="text" maxlength="500" placeholder="例如：讓長討論更好讀"></label>
+    <div id="wktasks"></div>
+    <p class="hint">留空的人不參加。每個人都會看到勾選的檔案，交出的程式碼由你匯出給 Claude 檢查和提交，不會直接改到任何檔案。</p>
+    <div class="rvrow end"><button value="cancel">取消</button><button id="wkattach" type="button" disabled>只附上檔案來討論</button><button id="wksend" type="button" class="primary" disabled>開始分工</button></div>
+  </form>
+</dialog>
 <dialog id="rv" aria-labelledby="rvtitle">
   <form method="dialog" id="rvform">
     <h2 id="rvtitle">送審程式改動</h2>
