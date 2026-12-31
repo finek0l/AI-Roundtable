@@ -1,6 +1,6 @@
 import { toText, ACCEPT } from './files.js';
 import { judge, shouldStop } from './rules.js';
-import { MAX_CODE, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
+import { MAX_CODE, MAX_BYTES, MAX_FILES, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -22,15 +22,24 @@ S.did ||= uid();
 S.seq = Math.max(0, ...S.log.map(m => m.seq || 0));
 const numbered = m => { if (m.who !== 'note') m.seq = ++S.seq; return m; };
 S.log.forEach(m => { if (!m.seq) numbered(m); });
-const save = () => {
+let saveWarn = '', warned = '';
+const showNotice = () => {
+  $('notice').textContent = [saveWarn, warned].filter(Boolean).join('\n');
+  $('notice').hidden = !$('notice').textContent;
+};
+const save = () => { // 這裡不能呼叫 render()，否則正在輸入的欄位會被清掉
   S.queue = current ? [current, ...queue] : queue;
-  try { localStorage.setItem(STORE, JSON.stringify(S)); }
+  try { localStorage.setItem(STORE, JSON.stringify(S)); saveWarn = ''; }
   catch { // 空間不夠時，至少保住對話；附件只留在目前這個畫面
-    try { localStorage.setItem(STORE, JSON.stringify({ ...S, log: S.log.map(m => m.files?.length ? { ...m, files: [] } : m) })); } catch { /* 存不進去也能繼續用 */ }
+    try {
+      localStorage.setItem(STORE, JSON.stringify({ ...S, log: S.log.map(m => m.files?.length ? { ...m, files: [] } : m) }));
+      saveWarn = '瀏覽器空間不足：對話有存，附件沒存，重新整理後附件會消失。';
+    } catch { saveWarn = '瀏覽器空間不足：對話沒有存成功，關閉前請先匯出紀錄。'; }
   }
+  showNotice();
 };
 
-let ctrl = null, info = {}, testing = false, warned = '';
+let ctrl = null, info = {}, testing = false;
 const agent = id => S.agents.find(a => a.id === id);
 const active = () => S.agents.filter(a => a.on);
 const api = (url, opt = {}) => fetch(url, { ...opt, headers: { 'Content-Type': 'application/json', 'X-Roundtable': '1' } });
@@ -163,7 +172,7 @@ function sourceFor(item, a, messages) {
   const files = S.log.find(x => x.id === item.since)?.files || [];
   if (item.review || a.id !== 'gemini') return files;
   const text = messages.map(m => m.content).join('\n'), used = new TextEncoder().encode(text).length;
-  const got = pickSource(files, item.work ? S.log.find(x => x.id === item.since).work.tasks[a.id] : text, 150_000 - used);
+  const got = pickSource(files, item.work ? S.log.find(x => x.id === item.since).work.tasks[a.id] : text, 174_000 - used);
   if (got.left.length) messages[0].content += `\n\n# 沒有附上的檔案\n${got.left.join('、')}\n這些檔案放不下。不要猜測內容，也不要修改它們。`;
   return got.files;
 }
@@ -196,7 +205,7 @@ async function speak(item) {
   S.log.push(m); current = item; ctrl = new AbortController(); save();
   render(); scrollDown(true);
   try {
-    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, ask: built.ask || '', messages, files: source ? source.map(({ name, text, open }) => ({ name, text, open })) : attachments() }) })).json();
+    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source ? source.map(({ name, text, open }) => ({ name, text, open })) : attachments() }) })).json();
     let j;
     try { j = await ask(); }
     catch (e) { // 只是斷了一下就自動再試一次
@@ -434,9 +443,9 @@ function render() {
   const ready4 = active().filter(a => state(a) === 'ready').length;
   $('cost').textContent = `本次討論已發言 ${S.log.filter(m => m.who === 'agent' || m.who === 'summary').length} 次，使用各家訂閱額度`;
   $('test').disabled = running || testing || !ready4;
-  $('test').textContent = testing ? '測試中…' : S.kicked ? '測試連線' : '測試連線並開場';
-  $('notice').textContent = warned;
-  $('notice').hidden = !$('notice').textContent;
+  $('test').textContent = testing ? '測試中…' : '測試連線';
+  $('kick').disabled = $('test').disabled; $('kick').hidden = !!S.kicked;
+  showNotice();
   $('chips').replaceChildren(...(active().length ? [...active(), { name: '全部' }] : []).map(a => el('button', {
     type: 'button', className: a.id ? `c${a.color % 6}` : '', textContent: `@${a.name}`,
     onclick: () => { const i = $('input'); i.value = `@${a.name} ${i.value}`; i.focus(); grow(); },
@@ -475,8 +484,8 @@ async function refresh() {
   try { found = (await (await api('/api/models')).json()).models || {}; drawAgents(); } catch { /* 用內建清單 */ }
 }
 
-// 每位都要真的回答一句才算接通；全員成功後第一次會自動開場
-async function test() {
+// 每位都要真的回答一句才算接通；按「測試並開場」時，全員成功後才接著開場
+async function test(open) {
   if (testing || running) return;
   testing = true; warned = ''; render();
   let good = 0; const who = active().filter(a => state(a) === 'ready'), wrong = [];
@@ -489,7 +498,7 @@ async function test() {
     drawAgents();
   }
   testing = false; warned = wrong.join('\n'); render();
-  if (good === active().length && good >= 2 && !S.kicked) kickoff();
+  if (open && good === active().length && good >= 2 && !S.kicked) kickoff();
 }
 
 function kickoff() {
@@ -512,7 +521,8 @@ $('memsave').onclick = async () => {
 };
 const ASK = '請整理你對我的所有記憶：我的背景、目標、進行中的計畫、偏好，以及我們做過的重要決定。用條列式，標明大概日期，不確定的請註明。不要包含密碼、證件號碼、帳號或其他機密。';
 $('memask').onclick = async e => { const b = e.currentTarget; try { await navigator.clipboard.writeText(ASK); b.textContent = '已複製'; } catch { $('memtext').value = ASK; b.textContent = '請手動複製下方文字'; } };
-$('test').onclick = test;
+$('test').onclick = () => test(false);
+$('kick').onclick = () => test(true);
 $('recheck').onclick = refresh;
 
 /* ---------- 附件 ---------- */
@@ -677,8 +687,8 @@ let wk = null;
 const wkSay = (t, bad) => { $('wkmsg').textContent = t; $('wkmsg').className = bad ? 'bad' : ''; };
 const wkTasks = () => Object.fromEntries([...$('wktasks').querySelectorAll('textarea')].map(t => [t.dataset.id, t.value.trim()]).filter(([, t]) => t));
 function wkCount() {
-  const size = wk ? wk.files.filter(f => f.pick).reduce((n, f) => n + f.size, 0) : 0, big = size > MAX_CODE;
-  if (wk) wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${wk.files.filter(f => f.pick).length} 個檔案，約 ${Math.round(size / 1000)} KB${big ? '，太多了，請少勾幾個' : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}`, big);
+  const size = wk ? wk.files.filter(f => f.pick).reduce((n, f) => n + f.size, 0) : 0, many = !!wk && wk.files.filter(f => f.pick).length > MAX_FILES, big = size > MAX_BYTES || many;
+  if (wk) wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${wk.files.filter(f => f.pick).length} 個檔案，約 ${Math.round(size / 1000)} KB${big ? `，太多了，請少勾幾個${many ? `（最多 ${MAX_FILES} 個）` : ''}` : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}`, big);
   $('wkattach').disabled = !size || big; $('wksend').disabled = !size || big || (!Object.keys(wkTasks()).length && !$('wkgoal').value.trim() && !S.log.some(m => m.who === 'summary' && m.text));
   $('wksend').textContent = Object.keys(wkTasks()).length ? '照指定的分工開始' : '讓他們自己分工';
 }
@@ -694,6 +704,8 @@ async function wkFiles() {
   $('wksend').disabled = $('wkattach').disabled = true; wkSay('下載原始碼中…');
   let r; try { r = await (await api('/api/github/files', { method: 'POST', body: JSON.stringify({ owner: wk.owner, repo: wk.repo, sha: wk.sha, names: wk.files.filter(f => f.pick).map(f => f.name) }) })).json(); } catch { r = { error: '連不上本機程式，請確認它還在執行' }; }
   if (r.error) { wkCount(); wkSay(r.error, true); return null; }
+  const total = r.files.reduce((n, f) => n + f.text.length, 0);
+  if (total > MAX_CODE) { wkCount(); wkSay(`勾選的檔案共 ${Math.round(total / 1000)} 千字，一次最多 ${MAX_CODE / 1000} 千字，請少勾幾個`, true); return null; }
   return r.files.map(f => ({ id: uid(), name: f.name, text: f.text, open: true })); // open：公開的原始碼，不遮蔽
 }
 $('work').onclick = () => {

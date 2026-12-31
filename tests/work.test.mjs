@@ -10,6 +10,7 @@ test('讀出分工，略過不參加和不認識的人', () => {
 });
 test('放不下時，先放提到的檔案，而且只放整個檔案', () => {
   const files = [{ name: 'a.js', text: 'x'.repeat(500) }, { name: 'public/b.js', text: 'x'.repeat(900) }, { name: 'c.js', text: 'x'.repeat(300) }];
+  assert.deepEqual(pickSource(files, '沒提到', 1500).left, ['a.js']);
   const r = pickSource(files, '改 public/b.js', 1500);
   assert.deepEqual([r.files.map(f => f.name), r.left], [['public/b.js', 'c.js'], ['a.js']]);
 });

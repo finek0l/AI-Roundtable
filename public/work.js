@@ -1,5 +1,6 @@
 // 分工寫程式：給每位的指示、讀出他們交的程式碼，並檢查能不能真的套用
-export const MAX_CODE = 150_000;
+// 伺服器一次放 17 萬「字」。GitHub 只給位元組大小，中文一個字佔 3 個，所以下載前先寬鬆估計，下載後再用實際字數檢查
+export const MAX_CODE = 160_000, MAX_BYTES = 300_000, MAX_FILES = 60;
 
 export const workPrompt = ({ a, task, goal, others, repo, facts }) => [
   `你是「${a.name}」，正和其他 AI 分工修改同一個專案（${repo.owner}/${repo.repo}，版本 ${repo.sha.slice(0, 7)}）。`,
@@ -68,11 +69,11 @@ export function readPlan(raw, people) {
   return { why: why.join('\n').trim(), tasks };
 }
 
-// 一次放不下全部原始碼時，先放工作裡提到的檔案，其他的放得下才放；整個檔案為單位，不會只給一半
+// 一次放不下全部原始碼時，先放工作裡提到的檔案，其他的由大到小放（主要程式通常較大），放得下才放；整個檔案為單位，不會只給一半
 export function pickSource(files, text, max) {
   const size = f => new TextEncoder().encode(f.text).length + 100, named = f => text.includes(f.name) || text.includes(f.name.split('/').pop());
   let left = max; const keep = new Set();
-  for (const f of [...files].sort((a, b) => named(b) - named(a) || size(a) - size(b))) if (size(f) <= left) { keep.add(f); left -= size(f); }
+  for (const f of [...files].sort((a, b) => named(b) - named(a) || size(b) - size(a))) if (size(f) <= left) { keep.add(f); left -= size(f); }
   return { files: files.filter(f => keep.has(f)), left: files.filter(f => !keep.has(f)).map(f => f.name) };
 }
 
