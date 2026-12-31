@@ -144,3 +144,5 @@ dialog::backdrop{background:#0008}
 .edits pre{white-space:pre;overflow:auto;max-height:340px;background:var(--side);border-radius:7px;padding:9px;font-size:13px;line-height:1.5;margin:6px 0}
 .edits small{color:var(--dim)}
 .agent select{width:100%}
+#wkmanual summary{cursor:pointer}
+#wkmanual[open] summary{margin-bottom:10px}
