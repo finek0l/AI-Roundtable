@@ -76,17 +76,18 @@ export function pickSource(files, text, max) {
   return { files: files.filter(f => keep.has(f)), left: files.filter(f => !keep.has(f)).map(f => f.name) };
 }
 
-// 每個人各自檢查都沒問題，合在一起還是可能互相衝突
-export function clashes(files, said) {
-  const good = said.filter(m => m.edits?.length && !m.problems?.length), out = []; let now = files;
+// 依序合併每個人的修改。各自檢查都沒問題，合在一起還是可能衝突；衝突的那一份整份不放，不會只套一半
+export const clashes = (files, said) => combine(files, said).out;
+export function combine(files, said) {
+  const good = said.filter(m => m.edits?.length && !m.problems?.length), out = [], used = []; let now = files;
   for (const m of good) {
     const edits = m.edits.map(e => ({ ...e })), bad = checkWork(now, edits, false);
     if (bad.length) { out.push(`${m.name}：${bad.join('；')}`); continue; }
     const map = new Map(now.map(f => [f.name, f.text]));
     for (const e of edits) map.set(e.path, e.old.trim() ? map.get(e.path).replace(e.old, () => e.neu) : `${e.neu}\n`);
-    now = [...map].map(([name, text]) => ({ name, text }));
+    now = [...map].map(([name, text]) => ({ name, text })); used.push(m.name);
   }
-  return out;
+  return { files: now, used, out };
 }
 
 export function readWork(raw) {

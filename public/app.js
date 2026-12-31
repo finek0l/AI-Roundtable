@@ -645,10 +645,26 @@ function drawWorkbar() {
   bar.hidden = !said.length || running || !!top.closed;
   if (bar.hidden) return;
   const ok = said.filter(m => m.edits?.length && !m.problems.length).length;
-  const out = el('button', { type: 'button', className: 'primary', textContent: '匯出成果', onclick: () => { download('AI圓桌分工成果.md', exportWork(top, said)); msg.textContent = '已匯出。把這個檔案傳給 Claude，由它檢查、整合並開 PR。'; } });
   const clash = clashes(top.files || [], said).length;
-  const msg = el('span', { textContent: `${said.length} 位已交，${ok} 位的程式碼可以直接套用${clash ? '，但合在一起有衝突，匯出後由 Claude 處理' : ''}` });
-  bar.replaceChildren(msg, out, el('button', { type: 'button', textContent: '收起', onclick: () => { top.closed = true; save(); drawWorkbar(); } }));
+  const msg = el('span', { textContent: `${said.length} 位已交，${ok} 位的程式碼可以直接套用${clash ? '，但合在一起有衝突，衝突的那份不會送出' : ''}` });
+  const out = el('button', { type: 'button', textContent: '匯出成果', onclick: () => { download('AI圓桌分工成果.md', exportWork(top, said)); msg.textContent = '已匯出。把這個檔案傳給 Claude，由它檢查、整合並開 PR。'; } });
+  const hide = el('button', { type: 'button', textContent: '收起', onclick: () => { top.closed = true; save(); drawWorkbar(); } });
+  if (top.pr) return bar.replaceChildren(el('span', {}, '已送上 GitHub，還沒合併：', el('a', { href: top.pr, target: '_blank', rel: 'noopener noreferrer', textContent: top.pr })), out, hide);
+  const go = el('button', { type: 'button', className: 'primary', textContent: '送上 GitHub', disabled: !ok });
+  const call = what => api(`/api/publish/${what}`, { method: 'POST', body: JSON.stringify({ owner: top.work.owner, repo: top.work.repo, sha: top.work.sha, goal: top.work.goal, said: said.filter(m => m.edits?.length && !m.problems.length).map(m => ({ name: m.name, task: top.work.tasks[m.agentId], say: m.say, edits: m.edits })) }) }).then(r => r.json()).catch(() => ({ error: '連不上本機程式，請確認它還在執行' }));
+  go.onclick = async () => { // 先檢查並列出內容，再按一次才真的送
+    go.disabled = true; msg.textContent = go.dataset.sure ? '送出中…' : '檢查中…';
+    if (go.dataset.sure) {
+      const r = await call('send');
+      if (r.error) { msg.textContent = r.error; delete go.dataset.sure; go.textContent = '送上 GitHub'; go.disabled = false; return; }
+      top.pr = r.url; save(); drawWorkbar(); return;
+    }
+    const r = await call('check'); go.disabled = false;
+    if (r.error) { msg.textContent = r.error; return; }
+    msg.textContent = `會在 ${r.repo}（${r.public ? '公開，任何人都看得到' : '私人'}）開新分支和 PR，不會動到主要版本。修改：${r.files.join('、')}。採用：${r.used.join('、')}${r.out.length ? `。不放進來：${r.out.join('／')}` : ''}`;
+    go.dataset.sure = '1'; go.textContent = '確定送出';
+  };
+  bar.replaceChildren(msg, go, out, hide);
 }
 // 討論整理常寫「照 #255」，所以連同它引用的發言一起給；新的優先，太長就不放
 function reference(sum) {

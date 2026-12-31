@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeReview, Problem } from './review.mjs';
 import { bytes, fit, underBytes } from './prompt.mjs';
+import { makePublish, PublishProblem } from './publish.mjs';
 import { GitHubProblem, listRepo, readRepo } from './github.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -120,7 +121,7 @@ const SEATS = {
 /* ---------- 找到並執行官方工具 ---------- */
 const EXTRA = [path.join(HOME, '.local', 'bin'), path.join(HOME, '.grok', 'bin'), path.join(HOME, '.codex', 'bin'), '/opt/homebrew/bin', '/usr/local/bin',
   ...(WIN ? [path.join(process.env.LOCALAPPDATA || HOME, 'agy', 'bin'), path.join(process.env.APPDATA || HOME, 'npm'),
-    path.join(process.env.LOCALAPPDATA || HOME, 'Microsoft', 'WinGet', 'Links'), path.join(process.env.ProgramFiles || HOME, 'WinGet', 'Links'), path.join(process.env.ProgramFiles || HOME, 'Git', 'cmd')] : [])];
+    path.join(process.env.LOCALAPPDATA || HOME, 'Microsoft', 'WinGet', 'Links'), path.join(process.env.ProgramFiles || HOME, 'WinGet', 'Links'), path.join(process.env.ProgramFiles || HOME, 'Git', 'cmd'), path.join(process.env.ProgramFiles || HOME, 'GitHub CLI')] : [])];
 const PATHS = [...(process.env.PATH || process.env.Path || '').split(path.delimiter), ...EXTRA].filter(p => path.isAbsolute(p));
 function locate(bin) { // 回傳 [執行檔, 前置參數]；從不經過 shell，對話內容不會被當成指令
   for (const p of PATHS) {
@@ -386,6 +387,18 @@ async function reviewApi(req, res, what) {
   json(res, 404, { error: '找不到' });
 }
 
+const GH = { bin: 'gh', env: { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_HOST: 'github.com', NO_COLOR: '1' } };
+const publish = makePublish((args, input) => exec(GH, args, { cwd: os.tmpdir(), input, timeout: 60_000 }), args => checkSyntax(args), redact);
+const checkSyntax = args => new Promise(ok => { const c = spawn(process.execPath, args, { cwd: os.tmpdir(), env: cleanEnv(), windowsHide: true, stdio: 'ignore', timeout: 15_000 }); c.on('error', () => ok({ code: -1 })); c.on('close', code => ok({ code })); });
+let sending = false;
+async function publishApi(req, res, what) {
+  const b = await readBody(req);
+  if (sending) return json(res, 200, { error: '正在處理上一次的送出，請稍候' });
+  sending = true;
+  try { json(res, 200, await publish[what](b)); }
+  catch (e) { if (e instanceof PublishProblem) return json(res, 200, { error: e.message }); throw e; }
+  finally { sending = false; }
+}
 async function githubApi(req, res, what) {
   const b = await readBody(req);
   try { return json(res, 200, what === 'list' ? await listRepo(b.url) : await readRepo(b)); }
@@ -411,6 +424,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && url.pathname === '/api/models') return await models(res);
       if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
       if (req.method === 'POST' && url.pathname === '/api/image') return await image(req, res);
+      if (req.method === 'POST' && /^\/api\/publish\/(check|send)$/.test(url.pathname)) return await publishApi(req, res, url.pathname.slice(13));
       if (req.method === 'POST' && /^\/api\/github\/(list|files)$/.test(url.pathname)) return await githubApi(req, res, url.pathname.slice(12));
       if (req.method === 'POST' && url.pathname.startsWith('/api/review/')) return await reviewApi(req, res, url.pathname.slice(12));
       if (url.pathname === '/api/memory' && isMem(id)) {
