@@ -1,6 +1,9 @@
 // 分工寫程式：給每位的指示、讀出他們交的程式碼，並檢查能不能真的套用
-// 伺服器一次放 17 萬「字」。GitHub 只給位元組大小，中文一個字佔 3 個，所以下載前先寬鬆估計，下載後再用實際字數檢查
-export const MAX_CODE = 160_000, MAX_BYTES = 300_000, MAX_FILES = 60;
+// 可以勾選的總量。超過一位 AI 一次讀得完的量時，由 pickSource 替每位挑檔案
+export const MAX_CODE = 500_000, MAX_BYTES = 900_000, MAX_FILES = 60;
+// 一位 AI 一次讀多少原始碼（字）。再多也放得下，但每次發言都會更耗額度；伺服器的上限要比這個大
+export const SEAT_CODE = 220_000;
+const isTest = f => /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.\w+$/i.test(f.name);
 
 export const workPrompt = ({ a, task, goal, others, repo, facts }) => [
   `你是「${a.name}」，正和其他 AI 分工修改同一個專案（${repo.owner}/${repo.repo}，版本 ${repo.sha.slice(0, 7)}）。`,
@@ -77,17 +80,17 @@ export function repoLink(text) {
 }
 // 討論用的檔案：說明書加上程式，由大到小放，測試檔最後放，而且只在還剩一半空間時才放；回傳要下載的檔名
 export function pickForTalk(files, max = MAX_BYTES) {
-  const isTest = f => /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.\w+$/i.test(f.name), want = files.filter(f => f.pick || isTest(f) || /^readme\.md$/i.test(f.name));
+  const want = files.filter(f => f.pick || isTest(f) || /^readme\.md$/i.test(f.name));
   const rank = f => /^readme\.md$/i.test(f.name) ? 0 : isTest(f) ? 2 : 1, out = []; let left = max;
   for (const f of [...want].sort((a, b) => rank(a) - rank(b) || b.size - a.size)) if (f.size <= left - (rank(f) === 2 ? max / 2 : 0) && out.length < MAX_FILES) { out.push(f.name); left -= f.size; }
   return out;
 }
 
-// 一次放不下全部原始碼時，先放工作裡提到的檔案，其他的由大到小放（主要程式通常較大），放得下才放；整個檔案為單位，不會只給一半
-export function pickSource(files, text, max) {
-  const size = f => new TextEncoder().encode(f.text).length + 100, named = f => text.includes(f.name) || text.includes(f.name.split('/').pop());
+// 一次放不下全部原始碼時，先放工作裡提到的檔案，其他的由大到小放（主要程式通常較大），測試檔最後，放得下才放；整個檔案為單位，不會只給一半
+export function pickSource(files, text, max, size = f => new TextEncoder().encode(f.text).length + 100) {
+  const named = f => text.includes(f.name) || text.includes(f.name.split('/').pop());
   let left = max; const keep = new Set();
-  for (const f of [...files].sort((a, b) => named(b) - named(a) || size(b) - size(a))) if (size(f) <= left) { keep.add(f); left -= size(f); }
+  for (const f of [...files].sort((a, b) => named(b) - named(a) || isTest(a) - isTest(b) || size(b) - size(a))) if (size(f) <= left) { keep.add(f); left -= size(f); }
   return { files: files.filter(f => keep.has(f)), left: files.filter(f => !keep.has(f)).map(f => f.name) };
 }
 

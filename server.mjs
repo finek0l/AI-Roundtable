@@ -316,7 +316,7 @@ async function chat(req, res) {
     return exec(seat, model ? seat.pick(args, model) : args, { cwd: dir, input, timeout: work ? 900_000 : web ? 600_000 : TIMEOUT, signal: ac.signal });
   };
   const prepare = how => {
-    const room = (work || files.some(f => f.open)) && !how.spill ? 170_000 : how.room;
+    const room = (work || files.some(f => f.open)) && !how.spill ? 240_000 : how.room;
     let { cut } = attach(files, room), extra = '';
     if (cut && how.spill) {
       files.forEach((f, i) => writeFileSync(path.join(dir, `attachment-${i + 1}.txt`), `檔名：${f.name}\n\n${f.open ? f.text : redact(f.text).v}`, { mode: 0o600 }));
