@@ -1,5 +1,7 @@
 import { toText, ACCEPT } from './files.js';
+import { addCopy } from './copy.js';
 import { judge, shouldStop } from './rules.js';
+import { notifyDone } from './notify.js';
 import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
@@ -16,7 +18,8 @@ try {
   if (saved?.agents?.length === 4 && saved.log) S = { ...S, ...saved, settings: { ...S.settings, ...saved.settings } };
 } catch { /* 沒有舊紀錄 */ }
 // 上次關掉時還沒輪到的發言會留著，等使用者按「繼續」
-let queue = Array.isArray(S.queue) ? S.queue : [], running = false, paused = queue.length > 0, current = null;
+let queue = Array.isArray(S.queue) ? S.queue : [], running = false, paused = queue.length > 0, halted = false; // halted：使用者要求停止，這次不跳完成通知
+const talks = new Set(); // 進行中的發言，每一筆是 { item, ctrl }
 S.log = S.log.filter(m => !m.live);
 S.did ||= uid();
 S.seq = Math.max(0, ...S.log.map(m => m.seq || 0));
@@ -28,7 +31,7 @@ const showNotice = () => {
   $('notice').hidden = !$('notice').textContent;
 };
 const save = () => { // 這裡不能呼叫 render()，否則正在輸入的欄位會被清掉
-  S.queue = current ? [current, ...queue] : queue;
+  S.queue = [...[...talks].filter(t => !t.ctrl.signal.aborted).map(t => t.item), ...queue];
   try { localStorage.setItem(STORE, JSON.stringify(S)); saveWarn = ''; }
   catch { // 空間不夠時，至少保住對話；附件只留在目前這個畫面
     try {
@@ -39,7 +42,7 @@ const save = () => { // 這裡不能呼叫 render()，否則正在輸入的欄�
   showNotice();
 };
 
-let ctrl = null, info = {}, testing = false;
+let info = {}, testing = false, used = '';
 const agent = id => S.agents.find(a => a.id === id);
 const active = () => S.agents.filter(a => a.on);
 const api = (url, opt = {}) => fetch(url, { ...opt, headers: { 'Content-Type': 'application/json', 'X-Roundtable': '1' } });
@@ -177,7 +180,7 @@ function sourceFor(item, a, messages) {
   return got.files;
 }
 // 分工定案後直接開工；格式不對或失敗，就換下一位來分配，最多兩位
-function settle(item, m) {
+function settle(item, m, ctrl) {
   if (item.cancel || ctrl.signal.aborted) return;
   const top = S.log.find(x => x.id === item.since);
   if (m.text && !m.error) {
@@ -202,22 +205,30 @@ async function speak(item) {
   const built = buildMessages(item), messages = built.messages || built;
   const source = sourceFor(item, a, messages);
   const m = numbered({ id: uid(), who: summary ? 'summary' : 'agent', agentId: a.id, name: a.name, color: a.color, kick: item.kick, round: item.round, blind: item.blind, since: item.since, review: item.review, plan: item.plan, job: item.work, text: '', live: true });
-  S.log.push(m); current = item; ctrl = new AbortController(); save();
+  const ctrl = new AbortController(), talk = { item, ctrl }, from = Date.now();
+  let hint = '思考中，';
+  const tick = () => { // 只改這一則的文字，不重畫整個畫面
+    m.wait = `${hint}已等 ${Math.floor((Date.now() - from) / 1000)} 秒`;
+    const w = nodes.get(m.id)?.querySelector('.wait');
+    if (w) w.textContent = m.wait;
+  };
+  S.log.push(m); talks.add(talk); tick(); save();
   render();
+  const timer = setInterval(tick, 1000);
   try {
     const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source ? source.map(({ name, text, open }) => ({ name, text, open })) : attachments() }) })).json();
     let j;
     try { j = await ask(); }
     catch (e) { // 只是斷了一下就自動再試一次
       if (ctrl.signal.aborted) throw e;
-      m.wait = '連線中斷，正在重新連線…'; render();
+      hint = '連線中斷，正在重新連線…'; tick();
       const l = await link();
       if (l !== 'ok' || ctrl.signal.aborted) { e.link = l; throw e; }
       await new Promise(ok => setTimeout(ok, 1500));
       j = await ask();
     }
     if (j.error && j.retry) { // 偶發失敗自動再試一次；寫回同一則，不會重複發言
-      m.wait = '剛才失敗，正在重試…'; render();
+      hint = '剛才失敗，正在重試…'; tick();
       await new Promise(ok => setTimeout(ok, 1500));
       if (ctrl.signal.aborted) throw new Error('aborted');
       j = await ask();
@@ -229,13 +240,14 @@ async function speak(item) {
     m.error = ctrl.signal.aborted ? '已停止' : LINK[e.link || 'ok'];
     if (!ctrl.signal.aborted) paused = true;
   } finally {
+    clearInterval(timer);
     if (item.work && m.text && !m.error) {
       const w = readWork(m.text), src = S.log.find(x => x.id === item.since).files;
       m.raw = m.text; m.say = w.say; m.edits = w.edits; m.problems = checkWork(src, w.edits, w.broken);
       const by = new Map(); w.edits.forEach(e => by.set(e.path, (by.get(e.path) || 0) + 1));
       m.text = `${w.say || '（沒有寫說明）'}${by.size ? `\n\n交出的修改：${[...by].map(([p, n]) => `${p}（${n} 處）`).join('、')}` : '\n\n沒有交出程式修改。'}`;
     }
-    if (item.plan === 'assign') settle(item, m);
+    if (item.plan === 'assign') settle(item, m, ctrl);
     m.text = m.text.replace(/^\s*[\[（(\s*#\d+[^\]）)\n]*[\]）)]\s*/, '');
     // 有些模型仍會在開頭寫上自己的名字，這裡去掉
     const head = [`[${a.name}]`, `${a.name}：`, `${a.name}:`].find(h => m.text.trimStart().startsWith(h));
@@ -249,8 +261,9 @@ async function speak(item) {
       Object.assign(m, judge(m.text, { round: item.round, previous: before?.text, short: S.settings.length === 'short' }));
     }
     if (!follow && m.text && !m.error) unread++;
-    m.live = false; current = null; ctrl = null; save(); render();
+    m.live = false; delete m.wait; talks.delete(talk); save(); render(); usage();
   }
+  return !!m.text && !m.error;
 }
 
 // 這一輪（使用者上次說話之後）每位的發言
@@ -268,19 +281,34 @@ function wrapUp(why) {
   if (skipped) S.log.push({ id: uid(), who: 'note', text: `${why}，提早結束，省下 ${skipped} 次發言` });
 }
 
+// 佇列最前面有幾次發言可以同時進行：同一題的獨立作答或送審，而且每位只算一次
+function together() {
+  const first = queue[0], seen = new Set();
+  if (!first.blind || first.type !== 'speak') return 1;
+  const end = queue.findIndex(q => {
+    if (!q.blind || q.type !== 'speak' || q.since !== first.since || seen.has(q.agentId)) return true;
+    seen.add(q.agentId); return false;
+  });
+  return end < 0 ? queue.length : end;
+}
+
 async function run() {
   if (running) return;
   running = true; render();
+  let good = 0;
   while (queue.length && !paused) {
-    const item = queue.shift();
-    await speak(item);
+    const item = queue[0], batch = [];
+    for (let n = together(); n > 0; n--) batch.push(speak(queue.shift()));
+    good += (await Promise.all(batch)).filter(Boolean).length;
     // 等這一輪全部講完才判斷，不會漏掉最後一位的反對意見
     if (S.settings.early && item.round && queue.some(q => q.type === 'speak') && !queue.some(q => q.round === item.round)) {
       const stop = stopNow(item.round);
       if (stop) { wrapUp(stop.why); if (stop.skipSummary) queue = []; save(); }
     }
   }
-  running = false; render();
+  const finished = !queue.length && !paused && !halted;
+  running = false; halted = false; render();
+  if (finished && good) notifyDone(good);
 }
 
 const roundOf = (r, since, blind) => active().map(a => ({ type: 'speak', agentId: a.id, round: r, since, blind }));
@@ -312,22 +340,23 @@ function submit(text) {
   if (!text && files.length) text = '請討論附上的檔案。';
   if (!text) return false;
   // 討論途中直接說「停」就收尾，不再輪流回應這句話
-  if (!files.length && (queue.some(q => q.type === 'speak') || current?.plan) && /^(大家)?(請)?(先)?(停|停止|暫停|結束|夠了|可以停了|可以了|到此為止|stop)(吧|了|一下)?[。.!！\s]*$/i.test(text)) {
+  if (!files.length && (queue.some(q => q.type === 'speak') || talks.size) && /^(大家)?(請)?(先)?(停|停止|暫停|結束|夠了|可以停了|可以了|到此為止|stop)(吧|了|一下)?[。.!！\s]*$/i.test(text)) {
     S.log.push(numbered({ id: uid(), who: 'user', name: '你', text }));
-    if (current) current.cancel = true;
-    wrapUp('你要求停止'); paused = false; save(); render(); scrollDown(true); run();
+    talks.forEach(t => { t.item.cancel = true; });
+    wrapUp('你要求停止'); halted = true; paused = false; save(); render(); scrollDown(true); run();
     return true;
   }
   if (!ready()) return false;
   const m = numbered({ id: uid(), who: 'user', name: '你', text, files });
   tray = []; drawTray();
   const called = mentions(text).map(a => ({ type: 'speak', agentId: a.id }));
-  const busy = running || queue.length > 0;
+  const busy = queue.length > 0 || (running && !halted); // 按停止後馬上送出的，當成新題目
+  halted = false;
   S.log.push(m);
   if (called.length) { // 點名就只請這幾位回答，其他還在排隊的都取消；正在說話的那位會說完
     const dropped = queue.filter(q => q.type === 'speak' && !called.some(c => c.agentId === q.agentId)).length;
     queue = called;
-    if (current) current.cancel = true;
+    talks.forEach(t => { t.item.cancel = true; });
     if (dropped) S.log.push({ id: uid(), who: 'note', text: `依你的點名，取消了其他 ${dropped} 次排隊的發言` });
   }
   else if (!busy) {
@@ -337,7 +366,7 @@ function submit(text) {
     if (S.settings.auto && !once) queue.push({ type: 'summary' });
   } else {
     // 插話後，讓還沒發言的人都看得到其他人的內容並回應
-    if (!queue.some(q => q.type === 'speak') && !current?.plan) {
+    if (!queue.some(q => q.type === 'speak') && ![...talks].some(t => t.item.plan)) {
       // 補一輪回應插話，並接續目前的輪次，提早結束的規則才會生效
       const last = Math.max(1, ...S.log.slice(S.log.findLastIndex(x => x.who === 'user' && x !== m) + 1).map(x => x.round || 0));
       queue.unshift(...roundOf(last + 1, m.id, false));
@@ -372,24 +401,204 @@ function markdown(src) { // 先跳脫所有 HTML，再套用少量格式，AI �
 
 const log = $('log'), nodes = new Map();
 const expanded = new Set();
-let follow = true, unread = 0;
+let follow = true, unread = 0, hold = false;
+const trail = [];
 const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
 const jump = el('button', { type: 'button', className: 'jump', textContent: '跳到最新', hidden: true, onclick: () => scrollDown(true) });
 $('form').prepend(jump);
 
+const back = el('button', { type: 'button', className: 'refback', textContent: '返回', hidden: true, onclick: goBack });
+const query = el('input', { type: 'search', placeholder: '搜尋討論', autocomplete: 'off' });
+const speaker = el('select', {}, el('option', { value: '', textContent: '全部發言者' }),
+  el('option', { value: 'user', textContent: '你' }),
+  ...S.agents.map(a => el('option', { value: a.id, textContent: a.name })),
+  el('option', { value: 'summary', textContent: '討論整理' }));
+query.setAttribute('aria-label', '搜尋討論');
+speaker.setAttribute('aria-label', '篩選發言者');
+const prevHit = el('button', { type: 'button', textContent: '上一筆', onclick: () => moveHit(-1) });
+const nextHit = el('button', { type: 'button', textContent: '下一筆', onclick: () => moveHit(1) });
+const hitCount = el('span', { role: 'status' });
+const closeFind = el('button', { type: 'button', textContent: '關閉搜尋', onclick: () => {
+  query.value = speaker.value = ''; changeFind(); query.focus();
+} });
+const findbar = el('div', { className: 'findbar', role: 'search' }, back, query, speaker, prevHit, nextHit, hitCount, closeFind);
+log.before(findbar);
+let searching = false, searchStart = null, hits = [], hitId = null;
+let flashId = null, flashTimer, redrawPos = null, restoredTop = null;
+let seqIds = new Map();
+
 function updateJump() {
   if (follow) unread = 0;
+  back.hidden = !trail.length;
   jump.hidden = follow || !S.log.length;
   jump.textContent = unread ? `跳到最新（${unread} 則新訊息）` : '跳到最新';
 }
+function trackScroll() {
+  follow = !hold && !searching && (!S.log.length || nearEnd());
+  updateJump();
+}
 log.addEventListener('scroll', () => {
-  follow = !S.log.length || nearEnd();
-  updateJump();
+  if (restoredTop !== null && Math.abs(log.scrollTop - restoredTop) < 1) return;
+  restoredTop = null;
+  trackScroll();
 });
+function resetNavigation() {
+  trail.length = 0; hold = false; restoredTop = null;
+  query.value = speaker.value = ''; searching = false; searchStart = null;
+  clearTimeout(flashTimer);
+  nodes.get(flashId)?.classList.remove('ref-flash');
+  flashId = hitId = null;
+  follow = true;
+}
 function scrollDown(force) {
-  if (force) follow = true;
-  if (follow) log.scrollTop = log.scrollHeight;
+  if (force) { resetNavigation(); markHits(); }
+  if (follow && !hold && !searching) log.scrollTop = log.scrollHeight;
   updateJump();
+}
+
+// 用訊息頂端相對於討論區的位置定位，前面有發言變長也能回到原處。
+function positionOf(id) {
+  const top = log.getBoundingClientRect().top;
+  if (!nodes.has(id)) {
+    for (const [key, n] of nodes) {
+      if (n.getBoundingClientRect().bottom > top) { id = key; break; }
+    }
+  }
+  return { id, offset: (nodes.get(id)?.getBoundingClientRect().top ?? top) - top, top: log.scrollTop, follow };
+}
+function restorePosition(pos) {
+  const n = nodes.get(pos.id);
+  log.scrollTop = n ? log.scrollTop + n.getBoundingClientRect().top - log.getBoundingClientRect().top - pos.offset : pos.top;
+  restoredTop = log.scrollTop;
+}
+function showMsg(id) {
+  const n = nodes.get(id);
+  if (!n) return;
+  restoredTop = null;
+  log.scrollTop += n.getBoundingClientRect().top - log.getBoundingClientRect().top - 12;
+}
+function flashMsg(id) {
+  clearTimeout(flashTimer);
+  nodes.get(flashId)?.classList.remove('ref-flash');
+  flashId = id;
+  nodes.get(id)?.classList.add('ref-flash');
+  flashTimer = setTimeout(() => {
+    nodes.get(id)?.classList.remove('ref-flash'); flashId = null;
+  }, 1600);
+}
+function goRef(from, id) {
+  if (!nodes.has(id)) return;
+  trail.push(positionOf(from));
+  hold = true; follow = false;
+  updateJump(); showMsg(id); flashMsg(id);
+}
+function goBack() {
+  const pos = trail.pop();
+  if (!pos) return;
+  hold = trail.length > 0;
+  follow = !hold && !searching && pos.follow;
+  updateJump(); restorePosition(pos); flashMsg(pos.id);
+}
+
+function markHits() {
+  const key = query.value.trim().toLowerCase(), who = speaker.value;
+  hits = [];
+  for (const m of S.log) {
+    const n = nodes.get(m.id);
+    if (!n) continue;
+    const match = searching && !m.live && m.who !== 'note' && !!m.text &&
+      (!who || who === (m.who === 'agent' ? m.agentId : m.who)) &&
+      (!key || m.text.toLowerCase().includes(key));
+    n.classList.toggle('find-hit', match);
+    n.classList.remove('find-current');
+    if (match) hits.push(m.id);
+    const body = n.querySelector('.body'), b = n.querySelector('.foldbtn');
+    if (b && body) {
+      const open = match || expanded.has(m.id);
+      body.classList.toggle('fold', !open);
+      b.hidden = match;
+      b.textContent = open ? '收合' : '展開全文';
+      b.setAttribute('aria-expanded', String(open));
+    }
+  }
+  if (!hits.includes(hitId)) hitId = hits[0] ?? null;
+  nodes.get(hitId)?.classList.add('find-current');
+  hitCount.textContent = searching ? `${hits.indexOf(hitId) + 1}／${hits.length} 筆` : '';
+  prevHit.disabled = nextHit.disabled = !hits.length;
+  closeFind.hidden = !searching;
+  findbar.hidden = !S.log.length;
+}
+function moveHit(step) {
+  if (!hits.length) return;
+  nodes.get(hitId)?.classList.remove('find-current');
+  const i = (hits.indexOf(hitId) + step + hits.length) % hits.length;
+  hitId = hits[i];
+  nodes.get(hitId)?.classList.add('find-current');
+  hitCount.textContent = `${i + 1}／${hits.length} 筆`;
+  showMsg(hitId);
+}
+function changeFind() {
+  const on = !!(query.value.trim() || speaker.value);
+  if (on && !searching) searchStart = positionOf();
+  searching = on; hitId = null;
+  if (searching) follow = false;
+  markHits();
+  if (searching) showMsg(hitId);
+  else if (searchStart) {
+    if (!hold) {
+      follow = searchStart.follow;
+      restorePosition(searchStart);
+    } else if (!trail[0].follow && searchStart.follow) {
+      trail[0].follow = true;
+    }
+    searchStart = null;
+  }
+  updateJump();
+}
+query.oninput = speaker.onchange = changeFind;
+query.onkeydown = e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Enter') { e.preventDefault(); moveHit(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Escape' && searching) { e.preventDefault(); closeFind.click(); }
+};
+
+// 只替換文字節點。使用者的純文字也略過反引號、程式碼區塊和網址。
+function linkRefs(body, m) {
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) {
+    const t = walker.currentNode;
+    if (t.data.includes('#') && !t.parentElement.closest('code,pre,a,button')) texts.push(t);
+  }
+  for (const t of texts) {
+    const s = t.data, frag = document.createDocumentFragment();
+    const token = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^\n)]*\)|(?:[a-z][a-z\d+.-]*:\/\/|www\.|\/\/|(?:[\w-]+\.)+[a-z]{2,}\b|(?:\.\.?\/|\/))[^ \t\r\n<>"，。；、！？（）]+|#(\d+)/gi;
+    let start = 0;
+    for (const x of s.matchAll(token)) {
+      if (!x[1]) continue;
+      const id = seqIds.get(Number(x[1]));
+      if (!id) continue;
+      const b = el('button', { type: 'button', className: 'ref', textContent: x[0], onclick: e => {
+        e.preventDefault(); e.stopPropagation(); goRef(m.id, id);
+      } });
+      b.setAttribute('aria-label', `跳到發言 ${x[0]}`);
+      frag.append(s.slice(start, x.index), b);
+      start = x.index + x[0].length;
+    }
+    if (start) { frag.append(s.slice(start)); t.replaceWith(frag); }
+  }
+}
+function msgActs(n, body, m) {
+  if (m.live || m.error || !m.seq || !m.text?.trim()) return;
+  const acts = el('div', { className: 'acts' });
+  acts.append(el('button', { type: 'button', textContent: '引用', onclick: () => {
+    const i = $('input'), at = i.selectionStart;
+    i.setRangeText(`#${m.seq} `, at, at, 'end');
+    i.focus({ preventScroll: true });
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+  } }));
+  n.append(acts);
+  addCopy(acts, body, m);
 }
 
 function foldMsg(m, body) {
@@ -404,8 +613,8 @@ function foldMsg(m, body) {
   b.onclick = () => {
     if (expanded.has(m.id)) expanded.delete(m.id); else expanded.add(m.id);
     update();
-    follow = nearEnd();
-    updateJump();
+    restoredTop = null;
+    trackScroll();
   };
   update();
   body.after(b);
@@ -415,14 +624,22 @@ function drawMsg(m) {
   let n = nodes.get(m.id);
   if (!n) { n = el('article'); nodes.set(m.id, n); log.append(n); }
   n.className = `msg ${m.who} c${(m.color || 0) % 6}`;
+  if (m.id === flashId) n.classList.add('ref-flash');
   const body = el('div', { className: 'body' });
   if (m.who === 'note') { n.textContent = m.text; return; }
-  if (m.who === 'user') { body.textContent = m.text; n.replaceChildren(body); foldMsg(m, body); if (m.files?.length) n.append(fileList(m)); return; }
+  if (m.who === 'user') {
+    body.textContent = m.text; n.replaceChildren(body);
+    linkRefs(body, m); foldMsg(m, body);
+    if (m.files?.length) n.append(fileList(m));
+    msgActs(n, body, m);
+    return;
+  }
   if (m.picks?.length) body.append(pickList(m));
   else if (m.text) body.innerHTML = markdown(m.text);
   else if (m.live) body.append(el('p', { className: 'wait typing', textContent: m.wait || '思考中…' }));
   const meta = m.who === 'summary' ? `由 ${m.name} 整理` : m.job ? '分工' : m.plan ? (m.plan === 'assign' ? '分配工作' : '提案') : m.review ? '審查意見' : m.kick ? '開場' : m.round ? `第 ${m.round} 輪${m.blind ? '，獨立作答' : ''}${m.done ? '，沒有新論點' : ''}` : '回應';
   n.replaceChildren(el('div', { className: 'who' }, el('b', { textContent: m.who === 'summary' ? '討論整理' : m.name }), el('span', { textContent: `#${m.seq}，${meta}${m.live || m.error ? '' : `，${m.model ? `${m.model}${m.modelFrom === 'chosen' ? '（你指定的）' : ''}` : '模型未知'}`}` })), body);
+  if (m.text) linkRefs(body, m);
   foldMsg(m, body);
   if (m.edits?.length || m.problems?.length) n.append(...editList(m));
   if (m.note) n.append(el('p', { className: 'err', textContent: m.note }));
@@ -446,30 +663,33 @@ function drawMsg(m) {
     } }));
     n.append(p);
   }
+  msgActs(n, body, m);
 }
 
 const EXAMPLES = ['我們要怎麼一起把這個 AI 圓桌變得更好？', '遠端工作對新人成長是好是壞？請給出具體建議。', '幫我比較：先做網頁版還是手機 App？', '請互相檢查：我接下來三個月最該專注什麼？先問我問題。'];
 function render() {
-  if (!S.log.length) { follow = true; unread = 0; expanded.clear(); }
+  if (!S.log.length) { resetNavigation(); unread = 0; expanded.clear(); }
+  redrawPos = !follow && nodes.size ? positionOf() : null;
+  seqIds = new Map(S.log.filter(m => m.seq).map(m => [m.seq, m.id]));
   const wasFollowing = follow, oldTop = log.scrollTop;
   for (const [id, n] of nodes) if (!S.log.some(m => m.id === id)) { n.remove(); nodes.delete(id); expanded.delete(id); }
   log.querySelector('.empty')?.remove();
   if (!S.log.length) log.append(el('div', { className: 'empty' },
     el('h2', { textContent: '出一個題目，讓它們辯出答案' }),
     el('p', { textContent: '每位 AI 都看得到你和其他 AI 說過的話。你隨時可以插話，也可以用 @ 點名。' }),
-    ...EXAMPLES.map(t => el('button', { type: 'button', textContent: t, onclick: () => { $('input').value = t; grow(); $('input').focus(); } }))));
+    ...EXAMPLES.map(t => el('button', { type: 'button', textContent: t, onclick: () => { setInput(t); input.focus(); } }))));
   S.log.forEach(drawMsg);
 
-  const next = queue.find(q => q.type === 'speak');
+  const next = queue.find(q => q.type === 'speak'), talking = [...talks].map(t => t.item);
   $('seats').replaceChildren(...active().map(a => {
-    const now = current?.agentId === a.id;
+    const now = talking.some(t => t.agentId === a.id);
     const li = el('li', { textContent: a.name, className: `c${a.color % 6} ${now ? 'now' : next?.agentId === a.id ? 'next' : ''}` });
     if (now) li.setAttribute('aria-current', 'true');
     return li;
   }));
   const left = queue.length;
-  $('status').textContent = current
-    ? `${agent(current.agentId)?.name || 'AI'} ${current.type === 'summary' ? '正在整理' : '正在發言'}${paused ? '，說完後暫停' : left ? `，後面還有 ${left} 次發言` : ''}`
+  $('status').textContent = talking.length
+    ? `${talking.map(t => agent(t.agentId)?.name || 'AI').join('、')} ${talking[0].type === 'summary' ? '正在整理' : '正在發言'}${paused ? '，說完後暫停' : left ? `，後面還有 ${left} 次發言` : ''}`
     : paused && left ? `已暫停，還有 ${left} 次發言。可以直接插話，或按「繼續」。` : '';
   $('pause').textContent = paused && left ? '繼續' : '暫停';
   $('pause').disabled = !left;
@@ -482,20 +702,23 @@ function render() {
   drawPickbar(); drawWorkbar();
   $('input').placeholder = S.log.length ? '插話、追問，或用 @ 點名' : '輸入討論題目';
   const ready4 = active().filter(a => state(a) === 'ready').length;
-  $('cost').textContent = `本次討論已發言 ${S.log.filter(m => m.who === 'agent' || m.who === 'summary').length} 次，使用各家訂閱額度`;
+  drawCost();
   $('test').disabled = running || testing || !ready4;
   $('test').textContent = testing ? '測試中…' : '測試連線';
   $('kick').disabled = $('test').disabled; $('kick').hidden = !!S.kicked;
   showNotice();
   $('chips').replaceChildren(...(active().length ? [...active(), { name: '全部' }] : []).map(a => el('button', {
     type: 'button', className: a.id ? `c${a.color % 6}` : '', textContent: `@${a.name}`,
-    onclick: () => { const i = $('input'); i.value = `@${a.name} ${i.value}`; i.focus(); grow(); },
+    onclick: () => { setInput(`@${a.name} ${input.value}`); input.focus(); },
   })));
-  if (wasFollowing) scrollDown(false);
+  markHits();
+  if (wasFollowing && !hold && !searching) scrollDown(false);
   else {
-    log.scrollTop = oldTop;
+    if (redrawPos) restorePosition(redrawPos);
+    else log.scrollTop = oldTop;
     updateJump();
   }
+  redrawPos = null;
 }
 
 // 建議值，實際能用哪些依方案而定；清單沒有的也可以自己輸入
@@ -526,7 +749,20 @@ function drawAgents() {
   }));
 }
 
+function drawCost() {
+  $('cost').textContent = `本次討論已發言 ${S.log.filter(m => m.who === 'agent' || m.who === 'summary').length} 次${used}`;
+}
+// 向本機程式問這次啟動用了幾次；讀不到就只顯示本次討論的次數
+async function usage() {
+  try {
+    const r = await api('/api/ping'), j = r.ok ? await r.json() : {};
+    used = j.max ? `，本次啟動已用 ${j.calls}／${j.max} 次` : '';
+  } catch { used = ''; }
+  drawCost();
+}
+
 async function refresh() {
+  usage();
   try { info = Object.fromEntries((await (await api('/api/seats')).json()).seats.map(s => [s.id, s])); warned = ''; }
   catch { warned = '連不上本機程式，請確認它還在執行。'; }
   drawAgents(); render();
@@ -546,7 +782,7 @@ async function test(open) {
     } catch { wrong.push('連不上本機程式'); info[a.id].test = '連線失敗'; }
     drawAgents();
   }
-  testing = false; warned = wrong.join('\n'); render();
+  testing = false; warned = wrong.join('\n'); render(); usage();
   if (open && good === active().length && good >= 2 && !S.kicked) kickoff();
 }
 
@@ -834,6 +1070,13 @@ function download(name, text) {
 const input = $('input');
 function grow() { input.style.height = 'auto'; input.style.height = `${input.scrollHeight + 2}px`; }
 input.addEventListener('input', grow);
+// 打到一半的文字另外存，重新整理後還在；存不了也不影響打字
+const DRAFT = 'ai-roundtable-draft-v1';
+input.addEventListener('input', () => {
+  try { if (input.value) localStorage.setItem(DRAFT, input.value); else localStorage.removeItem(DRAFT); } catch { /* 空間不足 */ }
+});
+function setInput(text) { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }
+try { const draft = localStorage.getItem(DRAFT); if (draft) { input.value = draft; grow(); } } catch { /* 沒有草稿 */ }
 // 注音選字時按 Enter 不會誤送
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('form').requestSubmit(); } });
 // 貼上 GitHub 專案網址時，由圓桌下載原始碼附給大家。不靠各家自己上網，所以沒開上網也讀得到，四位看到的也一樣
@@ -858,15 +1101,15 @@ $('form').addEventListener('submit', async e => {
     fetching = false; $('send').disabled = false; $('send').textContent = '送出';
   }
   if (problem) { warned = `${problem}。訊息還沒送出，可以改好網址再試，或拿掉網址後送出。`; render(); return; }
-  if (submit(text)) { if (input.value === text) input.value = ''; grow(); }
+  if (submit(text) && input.value === text) setInput('');
 });
 $('pause').onclick = () => { if (paused && !running && !ready()) return; paused = !paused; save(); render(); if (!paused) run(); };
-$('stop').onclick = () => { queue = []; paused = false; ctrl?.abort(); save(); render(); };
+$('stop').onclick = () => { queue = []; paused = false; halted = running; talks.forEach(t => t.ctrl.abort()); save(); render(); };
 $('sum').onclick = () => { if (!ready()) return; queue.unshift({ type: 'summary' }); if (queue.length > 1) queue = queue.filter((q, i) => i === 0 || q.type !== 'summary'); paused = false; run(); };
 $('clear').onclick = e => {
   const b = e.currentTarget;
   if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除紀錄？'; setTimeout(() => { delete b.dataset.sure; b.textContent = '開始新討論'; }, 4000); return; }
-  delete b.dataset.sure; b.textContent = '開始新討論'; S.log = []; S.did = uid(); S.seq = 0; queue = []; paused = false; save(); render();
+  delete b.dataset.sure; b.textContent = '開始新討論'; S.log = []; S.did = uid(); S.seq = 0; queue = []; paused = false; setInput(''); save(); render();
 };
 $('export').onclick = () => {
   const text = `# AI 圓桌討論紀錄\n\n${S.log.filter(m => m.text && m.who !== 'note').map(m => `## #${m.seq} ${m.who === 'summary' ? '討論整理' : m.name}${m.round ? `（第 ${m.round} 輪）` : ''}${m.model ? `｜${m.model}` : ''}\n\n${m.text}`).join('\n\n')}\n`;
