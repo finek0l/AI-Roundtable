@@ -153,6 +153,29 @@ dialog::backdrop{background:#0008}
 .agent .more summary{cursor:pointer;color:var(--dim);font-size:var(--f1);overflow-wrap:anywhere}
 .agent .more>:not(summary){display:block;width:100%;margin-top:var(--s2)}
 .agent .more[open]{padding-bottom:var(--s1)}
+.acts{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2);font-size:var(--f1)}
+.acts button,.copy-btn,.code-copy{padding:2px 10px;color:var(--dim);font-size:var(--f1)}
+.acts button:hover:not(:disabled),.code-copy:hover:not(:disabled){color:var(--act)}
+.ref{display:inline;padding:0 2px;border:0;border-radius:4px;background:transparent;color:var(--act);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.ref:hover:not(:disabled){background:var(--side)}
+.msg.user .ref{color:inherit}
+.msg.user .ref:hover:not(:disabled){background:var(--onact);color:var(--act)}
+.msg.user .ref:focus-visible{outline-color:var(--onact)}
+.findbar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);padding:var(--s2) var(--s5);border-bottom:1px solid var(--line);font-size:var(--f2)}
+.findbar input{flex:1 1 140px;max-width:420px}
+.findbar select{max-width:150px}
+.findbar button,.findbar select,.findbar input{padding:4px 9px}
+.findbar span{color:var(--dim);font-size:var(--f1);white-space:nowrap;font-variant-numeric:tabular-nums}
+.findbar span:empty{display:none}
+.refback{border-color:var(--act);color:var(--act);font-weight:600}
+.msg.find-hit{outline:1px solid var(--act);outline-offset:4px}
+.msg.find-current{outline:3px solid var(--act);outline-offset:4px}
+.msg.ref-flash{outline:3px solid var(--c4);outline-offset:5px;box-shadow:0 0 0 5px var(--side)}
+.codewrap{position:relative;min-width:0;max-width:100%;margin-bottom:10px}
+.body .codewrap pre{margin:0;padding-top:42px}
+.code-copy{position:absolute;top:6px;right:6px;background:var(--card);border-color:var(--line)}
+.check.notify{cursor:pointer}
+.check.notify span{min-width:0;overflow-wrap:anywhere}
 /* 手機和減少動態的規則要留在最後，才不會被前面的規則蓋掉 */
 @media(max-width:820px){
  body{grid-template-columns:minmax(0,1fr)}
@@ -163,6 +186,12 @@ dialog::backdrop{background:#0008}
  #controls{order:3;flex-basis:100%;min-width:0;flex-wrap:wrap;gap:var(--s2)}
  .ctl button{padding:5px 9px}
  #log{padding:18px 14px}
+ .findbar{padding:6px 14px;gap:var(--s1);font-size:var(--f1)}
+ .findbar input{flex:1 1 110px;font-size:var(--f3)}
+ .findbar select{max-width:125px}
+ .findbar button,.findbar select{padding:5px 7px}
+ .acts button,.code-copy{padding:4px 10px}
+ .body .codewrap pre{padding-top:46px}
  form{padding:0 14px 12px}
  .compose{flex-wrap:wrap}
  #input{flex-basis:100%;order:-1}

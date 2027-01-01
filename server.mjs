@@ -21,7 +21,8 @@ const MAX_CALLS = Number(process.env.MAX_CALLS) || 100;   // 每次啟動最多�
 const TIMEOUT = Number(process.env.TIMEOUT_MS) || 280_000; // 單次發言最多等 4 分 40 秒，要比瀏覽器的 5 分鐘上限短
 const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const TOKEN = randomBytes(24).toString('base64url');       // 每次啟動都換新的進門碼
-let calls = 0, busy = false;
+let calls = 0;
+const busy = new Set();                                    // 正在發言的席位；不同席位可以同時發言
 
 /* ---------- 四個席位 ---------- */
 const lines = s => s.split(/\r?\n/).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } });
@@ -297,9 +298,9 @@ async function chat(req, res) {
   const files = Array.isArray(body.files) ? body.files.filter(f => typeof f?.name === 'string' && typeof f.text === 'string').slice(0, 60).map(f => ({ name: f.name.replace(/[\r\n<>]/g, ' ').slice(0, 200), text: f.text, open: f.open === true })) : [];
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   if (model && !/^[\w][\w.:\/\[\]-]{0,79}$/.test(model)) return json(res, 400, { error: '模型名稱格式不正確' });
-  if (busy) return json(res, 409, { error: '上一位還在發言，請稍後再試' });
+  if (busy.has(body.seat)) return json(res, 409, { error: '這位還在發言', retry: true });
   if (calls >= MAX_CALLS) return json(res, 429, { error: `本次啟動已達 ${MAX_CALLS} 次發言上限，重新啟動程式即可繼續`, fatal: true });
-  busy = true; calls++;
+  // 從上面的檢查到 try 開頭的上鎖，中間不能有 await，否則同一席可能重複發言
   const ac = new AbortController(); res.on('close', () => ac.abort());
   const dir = mkdtempSync(path.join(os.tmpdir(), 'roundtable-')); // 每次都在全新的空資料夾執行，用完刪除
   // 寫程式或查網頁可能超過瀏覽器的 5 分鐘上限，所以等待時定期送出空白，讓連線保持開著
@@ -326,6 +327,7 @@ async function chat(req, res) {
     return { ...made, cut: how.spill ? cut : made.cut };
   };
   try {
+    busy.add(body.seat); calls++;
     let how = seat, { cut, v: prompt, n } = prepare(seat);
     if (work && cut) return done({ error: '程式碼太長，沒辦法完整送出，請少勾幾個檔案' }); // 只看到一半就改程式，比不改更糟
     if (seat.file) {
@@ -357,7 +359,7 @@ async function chat(req, res) {
     const seen = reportedModel(r.out, model);
     done({ text: work ? p.text.trim() : redact(p.text.trim()).v, redacted: n, cut, model: seen || model || null, modelFrom: seen ? 'tool' : model ? 'chosen' : null });
   } catch (e) { console.error('發生錯誤：', tidy(e.message)); done({ error: '程式發生錯誤' });
-  } finally { clearInterval(beat); busy = false; tidyUp(dir); }
+  } finally { clearInterval(beat); busy.delete(body.seat); tidyUp(dir); }
 }
 
 // 把圖片讀成文字。圖片只放在當次的暫存資料夾，用完刪除
@@ -428,7 +430,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       if (req.headers['x-roundtable'] !== '1') return json(res, 403, { error: '請求不被允許' });
       const id = url.searchParams.get('id');
-      if (req.method === 'GET' && url.pathname === '/api/ping') return json(res, 200, { ok: true });
+      if (req.method === 'GET' && url.pathname === '/api/ping') return json(res, 200, { ok: true, calls, max: MAX_CALLS });
       if (req.method === 'GET' && url.pathname === '/api/seats') return await seats(res);
       if (req.method === 'GET' && url.pathname === '/api/models') return await models(res);
       if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
