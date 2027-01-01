@@ -203,7 +203,7 @@ async function speak(item) {
   const source = sourceFor(item, a, messages);
   const m = numbered({ id: uid(), who: summary ? 'summary' : 'agent', agentId: a.id, name: a.name, color: a.color, kick: item.kick, round: item.round, blind: item.blind, since: item.since, review: item.review, plan: item.plan, job: item.work, text: '', live: true });
   S.log.push(m); current = item; ctrl = new AbortController(); save();
-  render(); scrollDown(true);
+  render();
   try {
     const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source ? source.map(({ name, text, open }) => ({ name, text, open })) : attachments() }) })).json();
     let j;
@@ -248,6 +248,7 @@ async function speak(item) {
       const before = S.log.findLast(x => x !== m && x.who === 'agent' && x.agentId === m.agentId && x.text);
       Object.assign(m, judge(m.text, { round: item.round, previous: before?.text, short: S.settings.length === 'short' }));
     }
+    if (!follow && m.text && !m.error) unread++;
     m.live = false; current = null; ctrl = null; save(); render();
   }
 }
@@ -370,8 +371,45 @@ function markdown(src) { // 先跳脫所有 HTML，再套用少量格式，AI �
 }
 
 const log = $('log'), nodes = new Map();
+const expanded = new Set();
+let follow = true, unread = 0;
 const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
-function scrollDown(force) { if (force || nearEnd()) log.scrollTop = log.scrollHeight; }
+const jump = el('button', { type: 'button', className: 'jump', textContent: '跳到最新', hidden: true, onclick: () => scrollDown(true) });
+$('form').prepend(jump);
+
+function updateJump() {
+  if (follow) unread = 0;
+  jump.hidden = follow || !S.log.length;
+  jump.textContent = unread ? `跳到最新（${unread} 則新訊息）` : '跳到最新';
+}
+log.addEventListener('scroll', () => {
+  follow = !S.log.length || nearEnd();
+  updateJump();
+});
+function scrollDown(force) {
+  if (force) follow = true;
+  if (follow) log.scrollTop = log.scrollHeight;
+  updateJump();
+}
+
+function foldMsg(m, body) {
+  if (m.live || m.picks || (m.who !== 'user' && m.who !== 'agent') || !(m.text?.length > 900)) return;
+  const b = el('button', { type: 'button', className: 'foldbtn' });
+  const update = () => {
+    const open = expanded.has(m.id);
+    body.classList.toggle('fold', !open);
+    b.textContent = open ? '收合' : '展開全文';
+    b.setAttribute('aria-expanded', String(open));
+  };
+  b.onclick = () => {
+    if (expanded.has(m.id)) expanded.delete(m.id); else expanded.add(m.id);
+    update();
+    follow = nearEnd();
+    updateJump();
+  };
+  update();
+  body.after(b);
+}
 
 function drawMsg(m) {
   let n = nodes.get(m.id);
@@ -379,12 +417,13 @@ function drawMsg(m) {
   n.className = `msg ${m.who} c${(m.color || 0) % 6}`;
   const body = el('div', { className: 'body' });
   if (m.who === 'note') { n.textContent = m.text; return; }
-  if (m.who === 'user') { body.textContent = m.text; n.replaceChildren(body); if (m.files?.length) n.append(fileList(m)); return; }
+  if (m.who === 'user') { body.textContent = m.text; n.replaceChildren(body); foldMsg(m, body); if (m.files?.length) n.append(fileList(m)); return; }
   if (m.picks?.length) body.append(pickList(m));
   else if (m.text) body.innerHTML = markdown(m.text);
-  else if (m.live) body.append(el('p', { className: 'wait', textContent: m.wait || '思考中…' }));
+  else if (m.live) body.append(el('p', { className: 'wait typing', textContent: m.wait || '思考中…' }));
   const meta = m.who === 'summary' ? `由 ${m.name} 整理` : m.job ? '分工' : m.plan ? (m.plan === 'assign' ? '分配工作' : '提案') : m.review ? '審查意見' : m.kick ? '開場' : m.round ? `第 ${m.round} 輪${m.blind ? '，獨立作答' : ''}${m.done ? '，沒有新論點' : ''}` : '回應';
   n.replaceChildren(el('div', { className: 'who' }, el('b', { textContent: m.who === 'summary' ? '討論整理' : m.name }), el('span', { textContent: `#${m.seq}，${meta}${m.live || m.error ? '' : `，${m.model ? `${m.model}${m.modelFrom === 'chosen' ? '（你指定的）' : ''}` : '模型未知'}`}` })), body);
+  foldMsg(m, body);
   if (m.edits?.length || m.problems?.length) n.append(...editList(m));
   if (m.note) n.append(el('p', { className: 'err', textContent: m.note }));
   if (m.who === 'summary' && m.text && !m.live) {
@@ -411,7 +450,9 @@ function drawMsg(m) {
 
 const EXAMPLES = ['我們要怎麼一起把這個 AI 圓桌變得更好？', '遠端工作對新人成長是好是壞？請給出具體建議。', '幫我比較：先做網頁版還是手機 App？', '請互相檢查：我接下來三個月最該專注什麼？先問我問題。'];
 function render() {
-  for (const [id, n] of nodes) if (!S.log.some(m => m.id === id)) { n.remove(); nodes.delete(id); }
+  if (!S.log.length) { follow = true; unread = 0; expanded.clear(); }
+  const wasFollowing = follow, oldTop = log.scrollTop;
+  for (const [id, n] of nodes) if (!S.log.some(m => m.id === id)) { n.remove(); nodes.delete(id); expanded.delete(id); }
   log.querySelector('.empty')?.remove();
   if (!S.log.length) log.append(el('div', { className: 'empty' },
     el('h2', { textContent: '出一個題目，讓它們辯出答案' }),
@@ -450,6 +491,11 @@ function render() {
     type: 'button', className: a.id ? `c${a.color % 6}` : '', textContent: `@${a.name}`,
     onclick: () => { const i = $('input'); i.value = `@${a.name} ${i.value}`; i.focus(); grow(); },
   })));
+  if (wasFollowing) scrollDown(false);
+  else {
+    log.scrollTop = oldTop;
+    updateJump();
+  }
 }
 
 // 建議值，實際能用哪些依方案而定；清單沒有的也可以自己輸入
@@ -470,10 +516,13 @@ function drawAgents() {
     if (a.model && !known.includes(a.model)) known.push(a.model);
     const own = el('input', { type: 'text', maxLength: 80, placeholder: '輸入模型名稱，按 Enter', spellcheck: false, hidden: true, onchange: e => { a.model = e.target.value.trim(); save(); drawAgents(); } });
     own.setAttribute('aria-label', `${a.name} 的自訂模型`);
-    const model = el('select', { onchange: e => { if (e.target.value === '?') { own.hidden = false; own.focus(); return; } a.model = e.target.value; own.hidden = true; save(); } },
+    const summary = el('summary', { textContent: `角色與模型：${a.model || '自動'}` });
+    const model = el('select', { onchange: e => { if (e.target.value === '?') { own.hidden = false; own.focus(); return; } a.model = e.target.value; own.hidden = true; summary.textContent = `角色與模型：${a.model || '自動'}`; save(); } },
       el('option', { value: '', textContent: '自動（官方預設）' }), ...known.map(v => el('option', { value: v, textContent: v === 'fable' ? 'fable（可能另外扣額度）' : v })), el('option', { value: '?', textContent: '自己輸入…' }));
     model.value = a.model || ''; model.setAttribute('aria-label', `${a.name} 的模型`);
-    box.append(role, model, own); return box;
+    const more = el('details', { className: 'more', open: !!a.more }, summary, role, model, own);
+    more.addEventListener('toggle', () => { if (!more.isConnected || (!!a.more === more.open)) return; a.more = more.open; save(); });
+    box.append(more); return box;
   }));
 }
 
@@ -603,19 +652,47 @@ function drawPickbar() {
   const close = el('button', { type: 'button', textContent: '收起', onclick: () => { top.closed = true; save(); drawPickbar(); } });
   bar.replaceChildren(msg, ...(top.wrote ? [copy, close] : [el('label', {}, box, '帶入上次未完成的項目'), go]));
 }
+function filterBar(list, files, changed) {
+  if (list.previousElementSibling?.classList.contains('filterbar')) list.previousElementSibling.remove();
+  if (!files.length) return;
+  const q = el('input', { type: 'search', placeholder: '篩選檔名' });
+  q.setAttribute('aria-label', '篩選檔名');
+  q.oninput = () => {
+    const k = q.value.trim().toLowerCase();
+    files.forEach((f, i) => { if (list.children[i]) list.children[i].hidden = !f.name.toLowerCase().includes(k); });
+  };
+  const set = on => {
+    files.forEach((f, i) => {
+      const li = list.children[i];
+      if (!li || li.hidden) return;
+      f.pick = on && !f.secret;
+      const c = li.querySelector('input[type=checkbox]');
+      if (c) c.checked = f.pick;
+    });
+    changed();
+  };
+  list.before(el('div', { className: 'filterbar' }, q, el('button', { type: 'button', textContent: '全選', onclick: () => set(true) }), el('button', { type: 'button', textContent: '全不選', onclick: () => set(false) }), el('span')));
+}
 let rvFiles = [];
 const rvSay = (t, bad) => { $('rvmsg').textContent = t; $('rvmsg').className = bad ? 'bad' : ''; };
-function rvCount() { $('rvsend').disabled = !rvFiles.some(f => f.pick); }
+function rvCount() {
+  const n = rvFiles.filter(f => f.pick && !f.secret).length;
+  $('rvsend').disabled = !n;
+  const bar = $('rvfiles').previousElementSibling;
+  const span = bar?.classList.contains('filterbar') && bar.querySelector('span');
+  if (span) span.textContent = n ? `已勾選 ${n}／${rvFiles.length} 個` : `已勾選 0／${rvFiles.length} 個，請至少勾選一個檔案`;
+}
 async function rvLoad() {
-  rvFiles = []; $('rvfiles').replaceChildren(); rvCount(); rvSay('讀取中…');
+  rvFiles = []; $('rvfiles').replaceChildren(); filterBar($('rvfiles'), rvFiles, rvCount); rvCount(); rvSay('讀取中…');
   const r = await post('list', { dir: $('rvdir').value, source: $('rvsrc').value });
   if (r.error) return rvSay(r.error, true);
   rvFiles = r.files; S.project = $('rvdir').value; save();
   rvSay(rvFiles.length ? `找到 ${rvFiles.length} 個改動的檔案，請確認要送出哪些。${r.more ? `另外 ${r.more} 個沒有列出。` : ''}${r.last ? '會一起附上上次的修改清單。' : ''}` : '沒有找到改動。', !rvFiles.length);
   $('rvfiles').replaceChildren(...rvFiles.map(f => el('li', {}, el('label', { className: 'pick' }, el('input', { type: 'checkbox', checked: f.pick, disabled: f.secret, onchange: e => { f.pick = e.target.checked; rvCount(); } }), el('span', { textContent: f.name }), el('small', { textContent: f.secret ? '可能含機密，不能送出' : f.kind })))));
+  filterBar($('rvfiles'), rvFiles, rvCount);
   rvCount();
 }
-$('review').onclick = () => { $('rvdir').value = S.project || ''; rvSay(tray.length ? `會一起附上 ${tray.length} 個已附加的檔案。` : ''); rvFiles = []; $('rvfiles').replaceChildren(); rvCount(); $('rv').showModal(); };
+$('review').onclick = () => { $('rvdir').value = S.project || ''; rvSay(tray.length ? `會一起附上 ${tray.length} 個已附加的檔案。` : ''); rvFiles = []; $('rvfiles').replaceChildren(); filterBar($('rvfiles'), rvFiles, rvCount); rvCount(); $('rv').showModal(); };
 $('rvload').onclick = rvLoad;
 $('rvsrc').onchange = () => { if (rvFiles.length) rvLoad(); };
 $('rvform').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !e.isComposing) { e.preventDefault(); if (e.target.id === 'rvdir') rvLoad(); } });
@@ -687,17 +764,25 @@ let wk = null;
 const wkSay = (t, bad) => { $('wkmsg').textContent = t; $('wkmsg').className = bad ? 'bad' : ''; };
 const wkTasks = () => Object.fromEntries([...$('wktasks').querySelectorAll('textarea')].map(t => [t.dataset.id, t.value.trim()]).filter(([, t]) => t));
 function wkCount() {
-  const size = wk ? wk.files.filter(f => f.pick).reduce((n, f) => n + f.size, 0) : 0, many = !!wk && wk.files.filter(f => f.pick).length > MAX_FILES, big = size > MAX_BYTES || many;
-  if (wk) wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${wk.files.filter(f => f.pick).length} 個檔案，約 ${Math.round(size / 1000)} KB${big ? `，太多了，請少勾幾個${many ? `（最多 ${MAX_FILES} 個）` : ''}` : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}`, big);
-  $('wkattach').disabled = !size || big; $('wksend').disabled = !size || big || (!Object.keys(wkTasks()).length && !$('wkgoal').value.trim() && !S.log.some(m => m.who === 'summary' && m.text));
-  $('wksend').textContent = Object.keys(wkTasks()).length ? '照指定的分工開始' : '讓他們自己分工';
+  const picked = wk ? wk.files.filter(f => f.pick && !f.secret) : [], count = picked.length;
+  const size = picked.reduce((n, f) => n + f.size, 0), many = count > MAX_FILES, big = size > MAX_BYTES || many;
+  const hasTask = Object.keys(wkTasks()).length > 0, noGoal = !hasTask && !$('wkgoal').value.trim() && !S.log.some(m => m.who === 'summary' && m.text);
+  const bar = $('wkfiles').previousElementSibling, span = bar?.classList.contains('filterbar') && bar.querySelector('span');
+  if (span && wk) span.textContent = count ? `已勾選 ${count}／${wk.files.length} 個` : `已勾選 0／${wk.files.length} 個，請至少勾選一個檔案`;
+  if (wk) {
+    const why = [!size && '請至少勾選一個檔案', noGoal && '請填整體目標，或指定每個人做什麼'].filter(Boolean).join('；');
+    wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${count} 個檔案，約 ${Math.round(size / 1000)} KB${big ? `，太多了，請少勾幾個${many ? `（最多 ${MAX_FILES} 個）` : ''}` : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}${why ? `。${why}` : ''}`, big || !!why);
+  }
+  $('wkattach').disabled = !size || big; $('wksend').disabled = !size || big || noGoal;
+  $('wksend').textContent = hasTask ? '照指定的分工開始' : '讓他們自己分工';
 }
 async function wkLoad() {
-  wk = null; $('wkfiles').replaceChildren(); wkCount(); wkSay('讀取中…');
+  wk = null; $('wkfiles').replaceChildren(); filterBar($('wkfiles'), [], wkCount); wkCount(); wkSay('讀取中…');
   let r; try { r = await (await api('/api/github/list', { method: 'POST', body: JSON.stringify({ url: $('wkurl').value }) })).json(); } catch { r = { error: '連不上本機程式，請確認它還在執行' }; }
   if (r.error) return wkSay(r.error, true);
   wk = r; S.repo = $('wkurl').value.trim(); save();
   $('wkfiles').replaceChildren(...wk.files.map(f => el('li', {}, el('label', { className: 'pick' }, el('input', { type: 'checkbox', checked: f.pick, onchange: e => { f.pick = e.target.checked; wkCount(); } }), el('span', { textContent: f.name }), el('small', { textContent: `${Math.max(1, Math.round(f.size / 1000))} KB` })))));
+  filterBar($('wkfiles'), wk.files, wkCount);
   wkCount();
 }
 async function wkFiles() {
@@ -717,7 +802,7 @@ $('work').onclick = () => {
   const last = S.log.findLast(m => m.who === 'summary' && m.text);
   $('wkgoal').placeholder = last ? `留空就照最近的討論整理（#${last.seq}）` : '例如：讓長討論更好讀';
   $('wkmanual').open = Object.keys(wkTasks()).length > 0;
-  wk = null; $('wkfiles').replaceChildren(); wkSay(''); wkCount(); $('wk').showModal(); if (S.repo) wkLoad();
+  wk = null; $('wkfiles').replaceChildren(); filterBar($('wkfiles'), [], wkCount); wkSay(''); wkCount(); $('wk').showModal(); if (S.repo) wkLoad();
 };
 $('wkgoal').oninput = e => { S.wkGoal = e.target.value; save(); wkCount(); };
 $('wkload').onclick = wkLoad;

@@ -14,8 +14,8 @@
     <button id="kick" type="button">測試並開場</button>
     <button id="recheck" type="button">重新檢查登入</button>
   </section>
-  <section>
-    <h2>討論方式</h2>
+  <details class="group" open>
+    <summary><h2>討論方式</h2></summary>
     <label class="row">輪數上限 <input id="rounds" type="number" min="1" max="10"></label>
     <label class="row">發言長度
       <select id="length"><option value="short">簡短</option><option value="medium">適中</option><option value="long">詳細</option></select></label>
@@ -23,14 +23,14 @@
     <label class="check"><input id="blind" type="checkbox"><span>第一輪獨立作答<small>先不看彼此的答案，避免被帶著走</small></span></label>
     <label class="check"><input id="early" type="checkbox"><span>沒有新論點就提早結束<small>輪數只是上限，不一定會跑滿</small></span></label>
     <label class="check"><input id="auto" type="checkbox"><span>結束後整理共識與分歧</span></label>
-  </section>
-  <section>
-    <h2>記憶</h2>
+  </details>
+  <details class="group">
+    <summary><h2>記憶</h2></summary>
     <select id="memwho" aria-label="選擇記憶"><option value="shared">共用記憶（大家都看得到）</option><option value="claude">只給 Claude</option><option value="chatgpt">只給 ChatGPT</option><option value="gemini">只給 Gemini</option><option value="grok">只給 Grok</option></select>
     <button id="memask" type="button">複製提問，貼到網頁版</button>
     <textarea id="memtext" rows="5" placeholder="把網頁版整理好的記憶貼在這裡" aria-label="記憶內容"></textarea>
     <button id="memsave" type="button">儲存記憶</button>
-  </section>
+  </details>
   <section class="foot">
     <p id="cost"></p>
     <button id="export" type="button">匯出紀錄</button>
@@ -42,11 +42,15 @@
     <button id="menu" type="button" aria-expanded="false" aria-controls="panel">設定</button>
     <ol id="seats" aria-label="發言順序"></ol>
     <div id="controls">
-      <button id="pause" type="button">暫停</button>
-      <button id="stop" type="button">停止</button>
-      <button id="sum" type="button">整理結論</button>
-      <button id="work" type="button">分工</button>
-      <button id="review" type="button">送審</button>
+      <div class="ctl">
+        <button id="pause" type="button">暫停</button>
+        <button id="stop" type="button">停止</button>
+      </div>
+      <div class="ctl">
+        <button id="sum" type="button">整理結論</button>
+        <button id="work" type="button">分工</button>
+        <button id="review" type="button">送審</button>
+      </div>
     </div>
   </header>
   <p id="notice" hidden></p>
