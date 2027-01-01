@@ -2,7 +2,7 @@ import { toText, ACCEPT } from './files.js';
 import { addCopy } from './copy.js';
 import { judge, shouldStop } from './rules.js';
 import { notifyDone } from './notify.js';
-import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, SEAT_CODE, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
+import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, SEAT_CODE, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork, taskId, workLabel } from './work.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -20,6 +20,9 @@ try {
 // 上次關掉時還沒輪到的發言會留著，等使用者按「繼續」
 let queue = Array.isArray(S.queue) ? S.queue : [], running = false, paused = queue.length > 0, halted = false; // halted：使用者要求停止，這次不跳完成通知
 const talks = new Set(); // 進行中的發言，每一筆是 { item, ctrl }
+const sending = new Set(), sendFail = new Map(); // 正在送上 GitHub 的分工，和上次送出失敗的原因；都不存檔
+// 送出中或已經開了 PR 的那一批，不能再重試、修正或換人
+const locked = since => sending.has(since) || !!S.log.find(x => x.id === since)?.pr;
 S.log = S.log.filter(m => !m.live);
 S.did ||= uid();
 S.seq = Math.max(0, ...S.log.map(m => m.seq || 0));
@@ -68,16 +71,17 @@ const LENGTH = { short: '每次發言約 100 字以內。', medium: '每次發�
 const facts = () => `關於這個圓桌的事實（不用再猜或列為待查證）：
 - 這是使用者電腦上的本機網頁程式。各位透過官方命令列工具、用使用者的訂閱帳號發言。
 - ${S.settings.web ? '使用者這次允許各位搜尋和讀取網頁，但不能執行程式。被問到能不能上網時，實際讀一個網頁再回答，並附上網址和看到的內容' : '發言時不能上網、不能執行程式'}，也看不到各自網頁版的聊天紀錄。沒有真的查過或測過，就不要說查過或測過。
-- 圓桌已經有的功能，不要重新設計：附加檔案（PDF、Office、圖片）；「分工」可直接讀取公開的 GitHub 專案，讓各位各自交出程式碼，由使用者匯出給外面的 Claude 整合成 PR；「送審」讀取本機 Git 改動，請各位各提最多 3 點；在訊息開頭用 @ 點名；暫停、停止、插話；指定模型；共用記憶與各自的記憶。
+- 圓桌已經有的功能，不要重新設計：附加檔案（PDF、Office、圖片）；「分工」可直接讀取公開的 GitHub 專案，讓各位各自交出程式碼，檢查後可由使用者按「送上 GitHub」開新分支和 PR，也可以匯出；「送審」讀取本機 Git 改動，請各位各提最多 3 點；在訊息開頭用 @ 點名；暫停、停止、插話；指定模型；共用記憶與各自的記憶。
 - 序號、輪次、使用的模型、發言失敗，都由平台記錄。不要自報模型版本。
 - 共用記憶只有使用者按下「採納」才會寫入。決定權在使用者，不需要投票、簽署或訂立議事規則。`;
 
 const newest = () => S.log.findLast(m => m.who === 'user' && m.text);
+const lastSummary = () => S.log.findLast(m => m.who === 'summary' && m.text && !m.error && !m.live);
 
 // 不限輪數時一定要能提早結束，否則停不下來；不改動存檔的 early
 const earlyOn = () => !S.settings.maxRounds || S.settings.early;
 
-function systemFor(a, item) {
+function systemFor(a, item, sum) {
   const others = active().filter(x => x.id !== a.id).map(x => x.name).join('、') || '沒有其他 AI';
   return [
     `你是「${a.name}」，正在一個群組討論中發言。同場的 AI：${others}。另外有一位真人使用者，由他主導討論。`,
@@ -85,6 +89,7 @@ function systemFor(a, item) {
     facts(a),
     '每則發言前面的「[#序號 名字]」是平台加的，引用別人時可以寫 #序號。你只代表自己發言：不要替別人說話，也不要在開頭寫序號或自己的名字。看到「發言失敗」的紀錄，不要當成同意、反對或沉默。',
     newest() && `# 使用者最新的提問（#${newest().seq}，以這則為準，舊題目只是背景）\n${newest().text.slice(0, 3000)}`,
+    sum && `# 最新的討論整理（#${sum.seq}，這是前段討論的背景，與最新提問無關就忽略）\n${sum.text}`,
     '緊扣使用者的題目，先講對使用者最有用的結論。',
     item.blind
       ? '這是第一輪，每位 AI 各自作答，你看不到別人的答案。請直接提出你自己的看法和理由。如果這題需要你不知道的事實，用一句話說明缺什麼資訊即可，不要用猜的填滿篇幅。如果這題一兩句話就能完整回答、不需要大家討論，就直接回答，並在最後單獨一行寫「[不需討論]」。'
@@ -95,9 +100,10 @@ function systemFor(a, item) {
   ].filter(Boolean).join('\n');
 }
 
-function transcript(a, item) {
+// sum：已經放進系統提示的討論整理，這裡不再重複
+function transcript(a, item, sum) {
   const start = item.blind ? S.log.findIndex(m => m.id === item.since) : -1;
-  let rows = S.log.filter((m, i) => (m.text || (m.error && m.who === 'agent')) && !m.live && m.who !== 'note' && !(item.blind && i > start && m.who === 'agent' && m.agentId !== a?.id));
+  let rows = S.log.filter((m, i) => m !== sum && (m.text || (m.error && m.who === 'agent')) && !m.live && m.who !== 'note' && !(item.blind && i > start && m.who === 'agent' && m.agentId !== a?.id));
   const out = [];
   for (let m of rows) {
     const mine = a && m.who === 'agent' && m.agentId === a.id;
@@ -148,13 +154,15 @@ function buildMessages(item) {
   }
   if (item.work) {
     const m = S.log.find(x => x.id === item.since), w = m.work, me = agent(item.agentId);
-    const others = Object.entries(w.tasks).filter(([id]) => id !== me.id).map(([id, task]) => ({ name: agent(id).name, task }));
-    const list = [{ role: 'system', content: workPrompt({ a: me, task: w.tasks[me.id], goal: w.goal, others, repo: w, facts: facts(me) }) }, { role: 'user', content: '請照格式交出你負責的部分。' }];
+    const mine = taskId(item); // 接手時是原席位的工作，自己原本那份要列在其他工作裡
+    const others = Object.entries(w.tasks).filter(([id]) => id !== mine).map(([id, task]) => ({ name: id === me.id ? `${me.name}（你原本的另一份，這次不用做）` : agent(id).name, task }));
+    const list = [{ role: 'system', content: workPrompt({ a: me, task: w.tasks[mine], goal: w.goal, others, repo: w, facts: facts(me) }) }, { role: 'user', content: '請照格式交出你負責的部分。' }];
     if (item.prev) list.push({ role: 'assistant', content: item.prev }, { role: 'user', content: `你上次交的內容有這些問題，沒辦法套用：\n${item.fix.map(x => `- ${x}`).join('\n')}\n請修正後，重新交出完整的說明和全部修改，不要只交改過的部分。` });
     return list;
   }
   const a = agent(item.agentId);
   const summary = item.type === 'summary';
+  const sum = summary ? null : lastSummary(); // 產生整理時不走 systemFor，舊的整理要留在紀錄裡
   const system = summary
     ? `你負責把一場多位 AI 與使用者的討論，整理成使用者一分鐘內能看完的結論。使用台灣用語的繁體中文，全文 600 字以內，白話、不要用表格。
 依序用這四個標題，沒有內容的標題寫「無」：
@@ -164,8 +172,8 @@ function buildMessages(item) {
 「### 需要你決定」：最多 3 點，寫成使用者可以直接回答的問題。
 忠於紀錄，不加入沒人說過的內容。發言失敗的人不能算成同意。已有先前的討論整理時，產生一份更新後的完整結論，不要重複抄舊的。
 ${facts(a)}`
-    : systemFor(a, item);
-  const msgs = transcript(summary ? null : a, item);
+    : systemFor(a, item, sum);
+  const msgs = transcript(summary ? null : a, item, sum);
   const ask = summary ? '（請整理以上討論。）' : item.kick ? KICKOFF : `（輪到你發言了，${a.name}。）`;
   // 「輪到你了」獨立放在最後，紀錄再長也不會被一起截掉
   return { messages: [{ role: 'system', content: system }, ...msgs], ask };
@@ -174,10 +182,10 @@ ${facts(a)}`
 /* ---------- 發言流程 ---------- */
 // 送審和分工用各自的檔案，討論用附件。原始碼太多、一次讀不完時，替每位挑跟工作或題目有關的整個檔案
 function sourceFor(item, a, messages) {
-  const top = S.log.find(x => x.id === item.since), own = item.review || item.work || item.plan, files = own ? top?.files || [] : attachments();
+  const top = S.log.find(x => x.id === item.since), own = item.review || item.work || item.plan, files = own ? top?.files || [] : attachments().filter(f => item.type !== 'summary' || !f.open); // 整理結論時不重送原始碼
   if (item.review) return { files };
   const code = files.filter(f => f.open), rest = files.filter(f => !f.open);
-  const about = item.work ? top.work.tasks[a.id] : own ? messages.map(m => m.content).join('\n') : newest()?.text || '';
+  const about = item.work ? top.work.tasks[taskId(item)] : own ? messages.map(m => m.content).join('\n') : newest()?.text || '';
   // Gemini 的官方工具一次只收固定的位元組數，要跟討論和記憶共用；記憶只有伺服器知道，所以由伺服器依 about 挑
   if (!code.length || a.id === 'gemini') return { files, about };
   const got = pickSource(code, about, SEAT_CODE - rest.reduce((n, f) => n + f.text.length, 0), f => f.text.length + 100);
@@ -219,7 +227,7 @@ async function speak(item) {
   item.agentId = a.id; // 不複製，talks 和 run() 才看得到同一個物件的 cancel、drop
   const built = buildMessages(item), messages = built.messages || built;
   const { files: source, about } = sourceFor(item, a, messages);
-  const m = numbered({ id: uid(), who: summary ? 'summary' : 'agent', agentId: a.id, name: a.name, color: a.color, kick: item.kick, round: item.round, blind: item.blind, since: item.since, review: item.review, plan: item.plan, job: item.work, text: '', live: true });
+  const m = numbered({ id: uid(), who: summary ? 'summary' : 'agent', agentId: a.id, name: a.name, color: a.color, kick: item.kick, round: item.round, blind: item.blind, since: item.since, review: item.review, plan: item.plan, job: item.work, taskOf: item.taskOf, taskName: item.taskName, text: '', live: true });
   const ctrl = new AbortController(), talk = { item, ctrl }, from = Date.now();
   let hint = '思考中，', capped = ''; // capped：到頂時的說明
   const tick = () => { // 只改這一則的文字，不重畫整個畫面
@@ -408,7 +416,7 @@ function submit(text) {
     if (dropped) S.log.push({ id: uid(), who: 'note', text: `依你的點名，取消了其他 ${dropped} 次排隊的發言` });
   }
   else if (!busy) {
-    const once = /(不用|不要|不必|別)(再)?(展開|繼續|開始|進行)?(新的)?討論|(簡短|直接)回答(就好|即可)/.test(text); // 使用者說不用討論，就只答一輪
+    const once = /(不用|不要|不必|(?<![分個各特])別)(再)?(展開|繼續|開始|進行)?(新的)?討論|(簡短|直接)回答(就好|即可)/.test(text); // 使用者說不用討論，就只答一輪
     const many = active().length > 1, dyn = !once && many;
     queue.push(...roundOf(1, m.id, S.settings.blind && many, dyn));
     if (S.settings.auto && !once) queue.push({ type: 'summary', ...(dyn && { dyn: true }) });
@@ -690,7 +698,7 @@ function drawMsg(m) {
   if (m.picks?.length) body.append(pickList(m));
   else if (m.text) body.innerHTML = markdown(m.text);
   else if (m.live) body.append(el('p', { className: 'wait typing', textContent: m.wait || '思考中…' }));
-  const meta = m.who === 'summary' ? `由 ${m.name} 整理` : m.job ? '分工' : m.plan ? (m.plan === 'assign' ? '分配工作' : '提案') : m.review ? '審查意見' : m.kick ? '開場' : m.round ? `第 ${m.round} 輪${m.blind ? '，獨立作答' : ''}${m.done ? '，沒有新論點' : ''}` : '回應';
+  const meta = m.who === 'summary' ? `由 ${m.name} 整理` : m.job ? `分工${workLabel(m) !== m.name ? `，接手 ${m.taskName}` : ''}` : m.plan ? (m.plan === 'assign' ? '分配工作' : '提案') : m.review ? '審查意見' : m.kick ? '開場' : m.round ? `第 ${m.round} 輪${m.blind ? '，獨立作答' : ''}${m.done ? '，沒有新論點' : ''}` : '回應';
   n.replaceChildren(el('div', { className: 'who' }, el('b', { textContent: m.who === 'summary' ? '討論整理' : m.name }), el('span', { textContent: `#${m.seq}，${meta}${m.live || m.error ? '' : `，${m.model ? `${m.model}${m.modelFrom === 'chosen' ? '（你指定的）' : ''}` : '模型未知'}`}` })), body);
   if (m.text) linkRefs(body, m);
   foldMsg(m, body);
@@ -709,15 +717,26 @@ function drawMsg(m) {
     const p = el('p', { className: 'err', textContent: m.error });
     // 已經排好重試、正在重試，或後來已有同一輪的發言，就不再提供重試
     const sameRound = q => m.round && q.round === m.round && q.since === m.since, pending = () => [...queue, ...[...talks].map(t => t.item)];
-    const again = [...pending(), ...S.log.slice(S.log.indexOf(m) + 1)].some(q => sameRound(q) && q.agentId === m.agentId);
-    if (agent(m.agentId) && !again) p.append(el('button', { type: 'button', textContent: '重試', onclick: () => {
+    // 分配工作只要有人接著分配，不管是哪一位，舊的就不用再重試
+    const again = [...pending(), ...S.log.slice(S.log.indexOf(m) + 1)].some(q => (sameRound(q) && q.agentId === m.agentId) || (m.plan === 'assign' && q.plan === 'assign' && q.since === m.since));
+    if (agent(m.agentId) && !again && !locked(m.since)) p.append(el('button', { type: 'button', textContent: '重試', onclick: () => {
       if (!ready()) return;
+      if (locked(m.since)) { render(); return; }
       S.log = S.log.filter(x => x !== m);
       if (m.kick) { kickoff(); return; }
       const mate = pending().find(q => q.dyn && !q.cancel && sameRound(q)); // 同一輪還沒講完，重試也算在這一輪裡
-      queue.unshift({ type: m.who === 'summary' ? 'summary' : 'speak', agentId: m.agentId, kick: m.kick, round: m.round, blind: m.blind, since: m.since, review: m.review, work: m.job, plan: m.plan, ...(mate && { dyn: true, skip: mate.skip }) });
+      queue.unshift({ type: m.who === 'summary' ? 'summary' : 'speak', agentId: m.agentId, kick: m.kick, round: m.round, blind: m.blind, since: m.since, review: m.review, work: m.job, taskOf: m.taskOf, taskName: m.taskName, plan: m.plan, ...(mate && { dyn: true, skip: mate.skip }) });
       paused = false; save(); render(); run();
     } }));
+    // 寫程式失敗時，可以把同一份工作交給另一位
+    if (m.job && !locked(m.since)) p.append(...active().filter(a => a.id !== m.agentId && state(a) === 'ready').map(a => el('button', { type: 'button', textContent: `交給 ${a.name}`, onclick: () => {
+      if (!ready()) return;
+      if (locked(m.since)) { render(); return; }
+      S.log = S.log.filter(x => x !== m);
+      S.log.push({ id: uid(), who: 'note', text: `${m.name} 失敗（${m.error}），改由 ${a.name} 接手` });
+      queue.unshift({ type: 'speak', agentId: a.id, since: m.since, work: true, taskOf: taskId(m), taskName: m.taskName || m.name });
+      paused = false; save(); render(); run();
+    } })));
     n.append(p);
   }
   msgActs(n, body, m);
@@ -1015,30 +1034,34 @@ function editList(m) {
   if (!m.problems.length) return [box];
   const fix = el('button', { type: 'button', textContent: '請他修正', disabled: running, onclick: () => {
     if (!ready()) return;
+    if (locked(m.since)) { render(); return; }
     S.log = S.log.filter(x => x !== m);
-    queue.unshift({ type: 'speak', agentId: m.agentId, work: true, since: m.since, prev: m.raw, fix: m.problems }); paused = false; save(); render(); run();
+    queue.unshift({ type: 'speak', agentId: m.agentId, work: true, taskOf: m.taskOf, taskName: m.taskName, since: m.since, prev: m.raw, fix: m.problems }); paused = false; save(); render(); run();
   } });
-  return [box, el('p', { className: 'err' }, m.problems.join('；'), fix)];
+  return [box, el('p', { className: 'err' }, m.problems.join('；'), locked(m.since) ? '' : fix)];
 }
-function drawWorkbar() {
+function drawWorkbar() { // render() 會呼叫這裡，所以這裡不能直接呼叫 render()，只有按鈕的 onclick 可以
   const bar = $('workbar'), top = S.log.findLast(m => m.work), said = top ? S.log.filter(m => m.job && m.since === top.id && !m.live) : [];
   bar.hidden = !said.length || running || !!top.closed;
   if (bar.hidden) return;
   const ok = said.filter(m => m.edits?.length && !m.problems.length).length;
   const clash = clashes(top.files || [], said).length;
-  const msg = el('span', { textContent: `${said.length} 位已交，${ok} 位的程式碼可以直接套用${clash ? '，但合在一起有衝突，衝突的那份不會送出' : ''}` });
+  const msg = el('span', { textContent: sending.has(top.id) ? '送出中…' : sendFail.get(top.id) || `${said.length} 份已交，${ok} 份的程式碼可以直接套用${clash ? '，但合在一起有衝突，衝突的那份不會送出' : ''}` });
   const out = el('button', { type: 'button', textContent: '匯出成果', onclick: () => { download('AI圓桌分工成果.md', exportWork(top, said)); msg.textContent = '已匯出。把這個檔案傳給 Claude，由它檢查、整合並開 PR。'; } });
-  const hide = el('button', { type: 'button', textContent: '收起', onclick: () => { top.closed = true; save(); drawWorkbar(); } });
+  const hide = el('button', { type: 'button', textContent: '收起', disabled: sending.has(top.id), onclick: () => { top.closed = true; save(); drawWorkbar(); } });
   if (top.pr) return bar.replaceChildren(el('span', {}, '已送上 GitHub，還沒合併：', el('a', { href: top.pr, target: '_blank', rel: 'noopener noreferrer', textContent: top.pr })), out, hide);
-  const go = el('button', { type: 'button', className: 'primary', textContent: '送上 GitHub', disabled: !ok });
-  const call = what => api(`/api/publish/${what}`, { method: 'POST', body: JSON.stringify({ owner: top.work.owner, repo: top.work.repo, sha: top.work.sha, goal: top.work.goal, said: said.filter(m => m.edits?.length && !m.problems.length).map(m => ({ name: m.name, task: top.work.tasks[m.agentId], say: m.say, edits: m.edits })) }) }).then(r => r.json()).catch(() => ({ error: '連不上本機程式，請確認它還在執行' }));
+  const go = el('button', { type: 'button', className: 'primary', textContent: '送上 GitHub', disabled: !ok || sending.size > 0 });
+  const call = what => api(`/api/publish/${what}`, { method: 'POST', body: JSON.stringify({ owner: top.work.owner, repo: top.work.repo, sha: top.work.sha, goal: top.work.goal, said: said.filter(m => m.edits?.length && !m.problems.length).map(m => ({ name: workLabel(m), task: top.work.tasks[taskId(m)], say: m.say, edits: m.edits })) }) }).then(r => r.json()).catch(() => ({ error: what === 'send' ? '不確定有沒有送出，請先到 GitHub 確認有沒有新的 PR，再決定要不要重送' : '連不上本機程式，請確認它還在執行' }));
   go.onclick = async () => { // 先檢查並列出內容，再按一次才真的送
-    go.disabled = true; msg.textContent = go.dataset.sure ? '送出中…' : '檢查中…';
-    if (go.dataset.sure) {
+    if (sending.size) return;
+    sendFail.delete(top.id);
+    if (go.dataset.sure) { // 先鎖定並重畫，再送出
+      sending.add(top.id); delete go.dataset.sure; go.textContent = '送上 GitHub'; render();
       const r = await call('send');
-      if (r.error) { msg.textContent = r.error; delete go.dataset.sure; go.textContent = '送上 GitHub'; go.disabled = false; return; }
-      top.pr = r.url; save(); drawWorkbar(); return;
+      if (r.error) sendFail.set(top.id, r.error); else top.pr = r.url;
+      sending.delete(top.id); save(); render(); return;
     }
+    go.disabled = true; msg.textContent = '檢查中…';
     const r = await call('check'); go.disabled = false;
     if (r.error) { msg.textContent = r.error; return; }
     msg.textContent = `會在 ${r.repo}（${r.public ? '公開，任何人都看得到' : '私人'}）開新分支和 PR，不會動到主要版本。修改：${r.files.join('、')}。採用：${r.used.join('、')}${r.out.length ? `。不放進來：${r.out.join('／')}` : ''}`;

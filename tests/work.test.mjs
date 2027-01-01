@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clashes, pickForTalk, pickSource, readPlan, repoLink } from '../public/work.js';
+import { taskId, workLabel, combine, exportWork } from '../public/work.js';
 const people = [{ id: 'claude', name: 'Claude' }, { id: 'chatgpt', name: 'ChatGPT' }, { id: 'grok', name: 'Grok' }];
 
 test('讀出分工，略過不參加和不認識的人', () => {
@@ -40,4 +41,50 @@ test('挑檔案時測試檔排最後，點名的仍然優先', () => {
   const files = [{ name: 'tests/big.test.js', text: 'x'.repeat(900) }, { name: 'a.js', text: 'x'.repeat(500) }, { name: 'b.js', text: 'x'.repeat(200) }], n = f => f.text.length;
   assert.deepEqual(pickSource(files, '', 1000, n).files.map(f => f.name), ['a.js', 'b.js']);
   assert.deepEqual(pickSource(files, '改 tests/big.test.js', 1000, n).files.map(f => f.name), ['tests/big.test.js']);
+});
+
+const own = { agentId: 'claude', name: 'Claude', taskOf: 'claude', taskName: 'Claude' };
+const taken = { ...own, taskOf: 'grok', taskName: 'Grok' };
+const legacy = { agentId: 'chatgpt', name: 'ChatGPT' };
+const edit = (m, old, neu) => ({ ...m, problems: [], edits: [{ path: 'a.js', old, neu, ok: true }] });
+
+test('工作取原席位，只有換人接手時才加上原名', () => {
+  const back = { ...taken, agentId: 'grok', name: 'Grok' };
+  for (const [m, id, label] of [
+    [own, 'claude', 'Claude'],
+    [taken, 'grok', 'Claude（接手 Grok）'],
+    [legacy, 'chatgpt', 'ChatGPT'],
+    [back, 'grok', 'Grok'],
+    [{ agentId: 'claude', name: 'Claude', taskOf: 'grok' }, 'grok', 'Claude'],
+  ]) {
+    assert.equal(taskId(m), id);
+    assert.equal(workLabel(m), label);
+  }
+});
+test('同一人交兩份，改不同位置時兩份都套用', () => {
+  const files = [{ name: 'a.js', text: 'one\ntwo\nthree' }];
+  const r = combine(files, [edit(own, 'one', '1'), edit(taken, 'three', '3')]);
+  assert.deepEqual(r.files, [{ name: 'a.js', text: '1\ntwo\n3' }]);
+  assert.deepEqual(r.used, ['Claude', 'Claude（接手 Grok）']);
+  assert.deepEqual(r.out, []);
+});
+test('同一人交兩份，改到同一段時保留第一份並指出接手的那份', () => {
+  const files = [{ name: 'a.js', text: 'one\ntwo\nthree' }];
+  const r = combine(files, [edit(own, 'two', '2'), edit(taken, 'two', 'II')]);
+  assert.deepEqual(r.files, [{ name: 'a.js', text: 'one\n2\nthree' }]);
+  assert.deepEqual(r.used, ['Claude']);
+  assert.equal(r.out.length, 1);
+  assert.match(r.out[0], /^Claude（接手 Grok）：/);
+});
+test('匯出時自己的工作、接手的工作和舊紀錄各自列出正確標題與負責內容', () => {
+  const top = {
+    files: [{ name: 'a.js', text: 'one\ntwo\nthree' }],
+    work: { owner: 'o', repo: 'r', sha: 'a'.repeat(40), goal: '修改三行', tasks: { claude: '修改第一行', grok: '修改第二行', chatgpt: '修改第三行' } },
+  };
+  const text = exportWork(top, [edit(own, 'one', '1'), edit(taken, 'two', '2'), edit(legacy, 'three', '3')]);
+  assert.deepEqual(text.match(/^## .+\n\n負責：.+$/gm), [
+    '## Claude\n\n負責：修改第一行',
+    '## Claude（接手 Grok）\n\n負責：修改第二行',
+    '## ChatGPT\n\n負責：修改第三行',
+  ]);
 });

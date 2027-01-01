@@ -94,16 +94,20 @@ export function pickSource(files, text, max, size = f => new TextEncoder().encod
   return { files: files.filter(f => keep.has(f)), left: files.filter(f => !keep.has(f)).map(f => f.name) };
 }
 
+// 換人接手時，taskOf、taskName 記的是原本負責的席位；舊紀錄沒有，就是自己的工作
+export const taskId = m => m.taskOf || m.agentId;
+export const workLabel = m => m.taskName && taskId(m) !== m.agentId ? `${m.name}（接手 ${m.taskName}）` : m.name;
+
 // 依序合併每個人的修改。各自檢查都沒問題，合在一起還是可能衝突；衝突的那一份整份不放，不會只套一半
 export const clashes = (files, said) => combine(files, said).out;
 export function combine(files, said) {
   const good = said.filter(m => m.edits?.length && !m.problems?.length), out = [], used = []; let now = files;
   for (const m of good) {
     const edits = m.edits.map(e => ({ ...e })), bad = checkWork(now, edits, false);
-    if (bad.length) { out.push(`${m.name}：${bad.join('；')}`); continue; }
+    if (bad.length) { out.push(`${workLabel(m)}：${bad.join('；')}`); continue; }
     const map = new Map(now.map(f => [f.name, f.text]));
     for (const e of edits) map.set(e.path, e.old.trim() ? map.get(e.path).replace(e.old, () => e.neu) : `${e.neu}\n`);
-    now = [...map].map(([name, text]) => ({ name, text })); used.push(m.name);
+    now = [...map].map(([name, text]) => ({ name, text })); used.push(workLabel(m));
   }
   return { files: now, used, out };
 }
@@ -145,5 +149,5 @@ export function checkWork(files, edits, broken) {
 export function exportWork(top, said) {
   const clash = clashes(top.files || [], said);
   const head = `# AI 圓桌分工成果\n\n- 專案：https://github.com/${top.work.owner}/${top.work.repo}\n- 版本：${top.work.sha}\n- 目標：${top.work.goal || '（沒有填寫）'}\n- 匯出時間：${new Date().toLocaleString('zh-TW')}\n\n以下內容由各家 AI 撰寫，尚未測試。整合時請逐一檢查，不要照單全收。\n${clash.length ? `\n依序套用時有衝突，要人工合併：\n${clash.map(x => `- ${x}`).join('\n')}\n` : ''}`;
-  return head + said.map(m => `\n## ${m.name}${m.model ? `（${m.model}）` : ''}\n\n負責：${top.work.tasks[m.agentId]}\n\n${m.error ? `發言失敗：${m.error}\n` : `${m.say || '（沒有說明）'}\n\n檢查：${m.problems?.length ? m.problems.join('；') : '全部可以套用'}\n\n${(m.edits || []).map(e => `=== 檔案：${e.path}\n<<<<<<< 原文\n${e.old}\n=======\n${e.neu}\n>>>>>>> 新版`).join('\n\n')}\n`}`).join('');
+  return head + said.map(m => `\n## ${workLabel(m)}${m.model ? `（${m.model}）` : ''}\n\n負責：${top.work.tasks[taskId(m)]}\n\n${m.error ? `發言失敗：${m.error}\n` : `${m.say || '（沒有說明）'}\n\n檢查：${m.problems?.length ? m.problems.join('；') : '全部可以套用'}\n\n${(m.edits || []).map(e => `=== 檔案：${e.path}\n<<<<<<< 原文\n${e.old}\n=======\n${e.neu}\n>>>>>>> 新版`).join('\n\n')}\n`}`).join('');
 }

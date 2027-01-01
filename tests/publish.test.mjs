@@ -45,3 +45,30 @@ test('沒有權限、沒登入、沒安裝時說清楚', async () => {
   await assert.rejects(fake({ fail: { missing: true } }).p.send(b), /找不到 GitHub 官方工具/);
   await assert.rejects(fake({ fail: { code: 4, out: '', err: 'To get started with GitHub CLI, please run:  gh auth login' } }).p.send(b), /還沒登入/);
 });
+
+test('同一人交兩份，檢查和 PR 內文都保留各自的工作與說明', async () => {
+  const { p, wrote } = fake(), b = req([
+    { ...by('Claude', 'a.js', 'const a = 1;', 'const a = 3;'), task: '調整第一個常數', say: '把第一個值改成三' },
+    { ...by('Claude（接手 Grok）', 'a.js', 'const b = 2;', 'const b = 4;'), task: '調整第二個常數', say: '把第二個值改成四' },
+  ]);
+  const r = await p.check(b);
+  assert.deepEqual(r.used, ['Claude', 'Claude（接手 Grok）']);
+  assert.deepEqual(r.out, []);
+  assert.equal(wrote.length, 0);
+  await p.send(b);
+  const body = wrote.find(([url]) => url === 'repos/o/r/pulls')[1].body;
+  assert.match(body, /Claude（接手 Grok）/);
+  assert.match(body, /調整第一個常數/);
+  assert.match(body, /把第一個值改成三/);
+  assert.match(body, /調整第二個常數/);
+  assert.match(body, /把第二個值改成四/);
+});
+test('同一人交兩份有衝突時，只採用第一份並指出接手的那份', async () => {
+  const r = await fake().p.check(req([
+    by('Claude', 'a.js', 'const a = 1;', 'const a = 3;'),
+    by('Claude（接手 Grok）', 'a.js', 'const a = 1;', 'const a = 4;'),
+  ]));
+  assert.deepEqual(r.used, ['Claude']);
+  assert.equal(r.out.length, 1);
+  assert.match(r.out[0], /^Claude（接手 Grok）：/);
+});
