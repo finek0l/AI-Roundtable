@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clashes, pickSource, readPlan } from '../public/work.js';
+import { clashes, pickForTalk, pickSource, readPlan, repoLink } from '../public/work.js';
 const people = [{ id: 'claude', name: 'Claude' }, { id: 'chatgpt', name: 'ChatGPT' }, { id: 'grok', name: 'Grok' }];
 
 test('讀出分工，略過不參加和不認識的人', () => {
@@ -19,4 +19,19 @@ test('各自沒問題但改到同一段，要指出衝突', () => {
   assert.deepEqual(clashes(files, [by('A', 'one', '1'), by('B', 'three', '3')]), []);
   assert.match(clashes(files, [by('A', 'two', '2'), by('B', 'two', 'II')])[0], /^B：/);
   assert.equal(clashes(files, [by('A', '', 'x', 'n.js'), by('B', '', 'y', 'n.js')]).length, 1);
+});
+
+test('認出專案網址，後面直接接中文也可以', () => {
+  const u = t => repoLink(t)?.url;
+  assert.equal(u('https://github.com/finek0l/AI-Roundtable\n請大家看'), 'https://github.com/finek0l/AI-Roundtable');
+  assert.equal(u('看https://github.com/finek0l/AI-Roundtable請討論'), 'https://github.com/finek0l/AI-Roundtable');
+  assert.equal(u('見 https://github.com/a/b.git。'), 'https://github.com/a/b');
+  assert.equal(u('https://github.com/a/b/tree/feat/x 這個分支'), 'https://github.com/a/b/tree/feat/x');
+  for (const t of ['https://github.com/a/b/pull/8', 'https://github.com/a/b/blob/main/x.js', 'https://evil.com/github.com/a/b', 'https://github.com/a', '沒有網址']) assert.equal(u(t), undefined, t);
+});
+test('討論用的檔案：說明書先放，測試最後', () => {
+  const f = (name, size, pick = true) => ({ name, size, pick });
+  const list = [f('README.md', 10, false), f('a.js', 50), f('b.js', 80), f('tests/a.test.js', 30, false), f('LICENSE', 5, false)];
+  assert.deepEqual(pickForTalk(list, 400), ['README.md', 'b.js', 'a.js', 'tests/a.test.js']);
+  assert.deepEqual(pickForTalk(list, 145), ['README.md', 'b.js', 'a.js']);
 });

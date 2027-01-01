@@ -1,6 +1,6 @@
 import { toText, ACCEPT } from './files.js';
 import { judge, shouldStop } from './rules.js';
-import { MAX_CODE, MAX_BYTES, MAX_FILES, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
+import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -308,7 +308,7 @@ function ready() {
 function submit(text) {
   text = text.trim();
   if (tray.some(f => f.busy)) { warned = '檔案還在讀取，請稍候再送出。'; render(); return false; }
-  const files = tray.filter(f => f.text).map(({ name, text: t, note, open }) => ({ id: uid(), name, text: t, note, open }));
+  const files = tray.filter(f => f.text).map(({ name, text: t, note, open, repo }) => ({ id: uid(), name, text: t, note, open, repo }));
   if (!text && files.length) text = '請討論附上的檔案。';
   if (!text) return false;
   // 討論途中直接說「停」就收尾，不再輪流回應這句話
@@ -541,7 +541,7 @@ async function test(open) {
   for (const a of who) {
     info[a.id].test = '測試中…'; drawAgents();
     try {
-      const j = await (await api('/api/chat', { method: 'POST', body: JSON.stringify({ seat: a.id, model: a.model || '', messages: [{ role: 'system', content: '這是連線測試。' }, { role: 'user', content: '請只回答「已就座」三個字。' }] }) })).json();
+      const j = await (await api('/api/chat', { method: 'POST', body: JSON.stringify({ seat: a.id, model: a.model || '', plain: true, messages: [{ role: 'system', content: '這是連線測試。' }, { role: 'user', content: '請只回答「已就座」三個字。' }] }) })).json();
       if (j.error) { wrong.push(j.error); info[a.id].test = '連線失敗'; } else { good++; info[a.id].test = j.model ? `連線成功，${j.model}` : '連線成功'; }
     } catch { wrong.push('連不上本機程式'); info[a.id].test = '連線失敗'; }
     drawAgents();
@@ -836,7 +836,30 @@ function grow() { input.style.height = 'auto'; input.style.height = `${input.scr
 input.addEventListener('input', grow);
 // 注音選字時按 Enter 不會誤送
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('form').requestSubmit(); } });
-$('form').addEventListener('submit', e => { e.preventDefault(); if (submit(input.value)) { input.value = ''; grow(); } });
+// 貼上 GitHub 專案網址時，由圓桌下載原始碼附給大家。不靠各家自己上網，所以沒開上網也讀得到，四位看到的也一樣
+let fetching = false;
+async function attachRepo(link) {
+  const ask = async (what, b) => { const r = await (await api(`/api/github/${what}`, { method: 'POST', body: JSON.stringify(b) })).json(); if (r.error) throw new Error(r.error); return r; };
+  const repo = await ask('list', { url: link.url }), names = pickForTalk(repo.files);
+  if (!names.length) throw new Error('專案裡沒有可以讀的程式檔');
+  const got = (await ask('files', { owner: repo.owner, repo: repo.repo, sha: repo.sha, names })).files, keep = []; let left = MAX_CODE;
+  for (const n of names) { const f = got.find(x => x.name === n); if (f && f.text.length <= left) { keep.push(f); left -= f.text.length; } }
+  if (!keep.length) throw new Error('檔案太大，沒辦法附上');
+  S.log.forEach(m => m.files?.forEach(f => { if (f.repo === link.key) f.off = true; })); // 重貼同一個專案就換成最新版
+  tray = [...tray.filter(f => f.repo !== link.key), ...keep.map(f => ({ id: uid(), name: f.name, text: f.text, open: true, repo: link.key, note: `來自 GitHub ${repo.sha.slice(0, 7)}` }))];
+}
+$('form').addEventListener('submit', async e => {
+  e.preventDefault(); if (fetching) return;
+  const text = input.value, link = repoLink(text); let problem = '';
+  if (link && !tray.some(f => f.repo === link.key)) {
+    if (!ready()) return;
+    fetching = true; $('send').disabled = true; $('send').textContent = '讀取專案中…';
+    try { await attachRepo(link); } catch (x) { problem = `沒有附上 GitHub 專案：${x instanceof TypeError ? '連不上本機程式' : x.message}`; }
+    fetching = false; $('send').disabled = false; $('send').textContent = '送出';
+  }
+  if (problem) { warned = `${problem}。訊息還沒送出，可以改好網址再試，或拿掉網址後送出。`; render(); return; }
+  if (submit(text)) { if (input.value === text) input.value = ''; grow(); }
+});
 $('pause').onclick = () => { if (paused && !running && !ready()) return; paused = !paused; save(); render(); if (!paused) run(); };
 $('stop').onclick = () => { queue = []; paused = false; ctrl?.abort(); save(); render(); };
 $('sum').onclick = () => { if (!ready()) return; queue.unshift({ type: 'summary' }); if (queue.length > 1) queue = queue.filter((q, i) => i === 0 || q.type !== 'summary'); paused = false; run(); };
