@@ -30,7 +30,7 @@ export async function listRepo(input) {
   const files = (tree.tree || []).filter(f => f.type === 'blob' && f.mode !== '120000' && !BINARY.test(f.path) && f.size > 0 && f.size < 400_000)
     .map(f => ({ name: f.path, size: f.size, pick: !NOISE.test(f.path) && !/\.(md|txt)$/i.test(f.path) }));
   // 預設勾選太多時先放掉測試檔，免得一打開就超過上限
-  if (files.reduce((n, f) => n + (f.pick ? f.size : 0), 0) > 160_000) files.forEach(f => { if (/(^|\/)(tests?|__tests__)\/|\.(test|spec)\.\w+$/i.test(f.name)) f.pick = false; });
+  if (files.reduce((n, f) => n + (f.pick ? f.size : 0), 0) > 800_000) files.forEach(f => { if (/(^|\/)(tests?|__tests__)\/|\.(test|spec)\.\w+$/i.test(f.name)) f.pick = false; });
   return { owner, repo, branch, sha, files: files.slice(0, 500), more: Math.max(0, files.length - 500) || (tree.truncated ? 1 : 0) };
 }
 

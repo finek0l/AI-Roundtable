@@ -35,3 +35,9 @@ test('討論用的檔案：說明書先放，測試最後', () => {
   assert.deepEqual(pickForTalk(list, 400), ['README.md', 'b.js', 'a.js', 'tests/a.test.js']);
   assert.deepEqual(pickForTalk(list, 145), ['README.md', 'b.js', 'a.js']);
 });
+
+test('挑檔案時測試檔排最後，點名的仍然優先', () => {
+  const files = [{ name: 'tests/big.test.js', text: 'x'.repeat(900) }, { name: 'a.js', text: 'x'.repeat(500) }, { name: 'b.js', text: 'x'.repeat(200) }], n = f => f.text.length;
+  assert.deepEqual(pickSource(files, '', 1000, n).files.map(f => f.name), ['a.js', 'b.js']);
+  assert.deepEqual(pickSource(files, '改 tests/big.test.js', 1000, n).files.map(f => f.name), ['tests/big.test.js']);
+});

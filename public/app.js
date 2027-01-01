@@ -2,7 +2,7 @@ import { toText, ACCEPT } from './files.js';
 import { addCopy } from './copy.js';
 import { judge, shouldStop } from './rules.js';
 import { notifyDone } from './notify.js';
-import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
+import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, SEAT_CODE, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork } from './work.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -169,15 +169,19 @@ ${facts(a)}`
 }
 
 /* ---------- 發言流程 ---------- */
-// 送審和分工用各自的檔案，不用討論裡的附件。Gemini 一次能收的比較少，放不下就挑跟工作有關的整個檔案
+// 送審和分工用各自的檔案，討論用附件。原始碼太多、一次讀不完時，替每位挑跟工作或題目有關的整個檔案
 function sourceFor(item, a, messages) {
-  if (!item.review && !item.work && !item.plan) return null;
-  const files = S.log.find(x => x.id === item.since)?.files || [];
-  if (item.review || a.id !== 'gemini') return files;
-  const text = messages.map(m => m.content).join('\n'), used = new TextEncoder().encode(text).length;
-  const got = pickSource(files, item.work ? S.log.find(x => x.id === item.since).work.tasks[a.id] : text, 174_000 - used);
-  if (got.left.length) messages[0].content += `\n\n# 沒有附上的檔案\n${got.left.join('、')}\n這些檔案放不下。不要猜測內容，也不要修改它們。`;
-  return got.files;
+  const top = S.log.find(x => x.id === item.since), own = item.review || item.work || item.plan, files = own ? top?.files || [] : attachments();
+  if (item.review) return files;
+  const code = files.filter(f => f.open), rest = files.filter(f => !f.open), len = t => new TextEncoder().encode(t).length;
+  if (!code.length) return files;
+  const talk = messages.map(m => m.content).join('\n'), about = item.work ? top.work.tasks[a.id] : own ? talk : newest()?.text || '';
+  // Gemini 的官方工具一次只收固定的位元組數，而且要跟討論共用
+  const got = a.id === 'gemini'
+    ? pickSource(code, about, Math.max(87_000, (own ? 174_000 : 150_000) - len(talk)) - rest.reduce((n, f) => n + len(f.text), 0))
+    : pickSource(code, about, SEAT_CODE - rest.reduce((n, f) => n + f.text.length, 0), f => f.text.length + 100);
+  if (got.left.length) messages[0].content += `\n\n# 這次沒有附上的檔案\n${got.left.join('、')}\n專案太大，一次放不下。不要猜測這些檔案的內容，也不要修改它們；需要時直接說要看哪一個。`;
+  return [...rest, ...got.files];
 }
 // 分工定案後直接開工；格式不對或失敗，就換下一位來分配，最多兩位
 function settle(item, m, ctrl) {
@@ -216,7 +220,7 @@ async function speak(item) {
   render();
   const timer = setInterval(tick, 1000);
   try {
-    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source ? source.map(({ name, text, open }) => ({ name, text, open })) : attachments() }) })).json();
+    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source.map(({ name, text, open }) => ({ name, text, open })) }) })).json();
     let j;
     try { j = await ask(); }
     catch (e) { // 只是斷了一下就自動再試一次
@@ -1007,7 +1011,7 @@ function wkCount() {
   if (span && wk) span.textContent = count ? `已勾選 ${count}／${wk.files.length} 個` : `已勾選 0／${wk.files.length} 個，請至少勾選一個檔案`;
   if (wk) {
     const why = [!size && '請至少勾選一個檔案', noGoal && '請填整體目標，或指定每個人做什麼'].filter(Boolean).join('；');
-    wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${count} 個檔案，約 ${Math.round(size / 1000)} KB${big ? `，太多了，請少勾幾個${many ? `（最多 ${MAX_FILES} 個）` : ''}` : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}${why ? `。${why}` : ''}`, big || !!why);
+    wkSay(`版本 ${wk.sha.slice(0, 7)}，已勾選 ${count} 個檔案，約 ${Math.round(size / 1000)} KB${big ? `，太多了，請少勾幾個${many ? `（最多 ${MAX_FILES} 個）` : ''}` : ''}${!big && size > SEAT_CODE ? '。一次讀不完，會替每位挑跟工作有關的檔案' : ''}${wk.more ? '。檔案太多，只列出一部分' : ''}${why ? `。${why}` : ''}`, big || !!why);
   }
   $('wkattach').disabled = !size || big; $('wksend').disabled = !size || big || noGoal;
   $('wksend').textContent = hasTask ? '照指定的分工開始' : '讓他們自己分工';
