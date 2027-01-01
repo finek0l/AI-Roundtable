@@ -69,6 +69,20 @@ export function readPlan(raw, people) {
   return { why: why.join('\n').trim(), tasks };
 }
 
+// 找出訊息裡的 GitHub 專案網址；指向單一檔案、PR、Issue 的網址不算
+export function repoLink(text) {
+  const m = text.match(/https?:\/\/(?:www\.)?github\.com\/([\w-]{1,39})\/([\w.-]{1,100})(\/tree\/[\w.-]+(?:\/[\w.-]+)*)?\/?(?![\w/])/i);
+  const repo = m?.[2].replace(/\.+$/, '').replace(/\.git$/i, '');
+  return repo ? { url: `https://github.com/${m[1]}/${repo}${(m[3] || '').replace(/\.+$/, '')}`, key: `${m[1]}/${repo}`.toLowerCase() } : null;
+}
+// 討論用的檔案：說明書加上程式，由大到小放，測試檔最後放，而且只在還剩一半空間時才放；回傳要下載的檔名
+export function pickForTalk(files, max = MAX_BYTES) {
+  const isTest = f => /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.\w+$/i.test(f.name), want = files.filter(f => f.pick || isTest(f) || /^readme\.md$/i.test(f.name));
+  const rank = f => /^readme\.md$/i.test(f.name) ? 0 : isTest(f) ? 2 : 1, out = []; let left = max;
+  for (const f of [...want].sort((a, b) => rank(a) - rank(b) || b.size - a.size)) if (f.size <= left - (rank(f) === 2 ? max / 2 : 0) && out.length < MAX_FILES) { out.push(f.name); left -= f.size; }
+  return out;
+}
+
 // 一次放不下全部原始碼時，先放工作裡提到的檔案，其他的由大到小放（主要程式通常較大），放得下才放；整個檔案為單位，不會只給一半
 export function pickSource(files, text, max) {
   const size = f => new TextEncoder().encode(f.text).length + 100, named = f => text.includes(f.name) || text.includes(f.name.split('/').pop());
