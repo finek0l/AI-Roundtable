@@ -98,14 +98,16 @@ const SEATS = {
   grok: {
     name: 'Grok', bin: 'grok', login: 'grok login', models: ['models'], marker: path.join(HOME, '.grok', 'auth.json'), env: { GROK_MEMORY: '0' },
     // 關掉所有工具，再加最嚴格的沙箱。
-    // 討論內容放在系統提示檔：放在 --prompt-file 時，太長會被官方工具截掉中間，要它自己讀檔補齊，結果只回一句開場白。
-    args: dir => ['--prompt-file', path.join(dir, 'turn.txt'), '--system-prompt-file', path.join(dir, 'prompt.txt'), '--output-format', 'json', '--no-auto-update', '--sandbox', 'strict',
+    // 討論內容當成一般訊息送出。--verbatim 讓官方工具原樣送，否則太長會被截掉中間，要它自己讀檔補齊。
+    // 系統提示只放一小段：以前整場討論都放在那裡，會被 xAI 的安全檢查擋下，而且有 512 KB 上限。
+    args: dir => ['--prompt-file', path.join(dir, 'turn.txt'), '--verbatim', '--system-prompt-file', path.join(dir, 'prompt.txt'), '--output-format', 'json', '--no-auto-update', '--sandbox', 'strict',
       // 只開放列出的工具，帳號裡多出來的工具才不會漏掉；todo_write 同時也在禁止清單，等於全部關閉
       '--tools', 'todo_write', '--disallowed-tools', GROK_TOOLS, '--permission-mode', 'dontAsk', '--disable-web-search', '--no-subagents', '--no-plan', '--max-turns', '1'],
     pick: (args, m) => [...args, '-m', m],
     // 只開放 web_search：它自己就能搜尋和打開網頁。另一個 web_fetch 每讀一頁都可能要人批准，一被擋就取消整次發言，所以維持關閉
     online: args => args.filter(x => x !== '--disable-web-search').map((x, i, all) => all[i - 1] === '--disallowed-tools' ? x.replace(',web_search,', ',') : all[i - 1] === '--tools' ? 'web_search' : all[i - 1] === '--max-turns' ? '12' : x).concat('--allow', 'WebSearch'),
     file: true,
+    plain: args => args.filter((x, i, all) => x !== '--system-prompt-file' && all[i - 1] !== '--system-prompt-file'), // 改用官方預設的系統提示
     parse: out => {
       const j = whole(out) || whole(out.slice(0, out.lastIndexOf('}') + 1));
       if (!j) return {};
@@ -182,11 +184,12 @@ function redact(text) {
   return { v, n };
 }
 const tidy = s => redact(String(s).replaceAll(HOME, '~').replace(/\x1b\[[0-9;]*m/g, '').trim().slice(-400)).v;
+// xAI 用 403 permission-denied 回傳「拒絕回答」，跟登入或權限無關
+const refused = t => /permission-denied[\s\S]{0,40}(i.?m sorry|can.?t (help|assist)|cannot (help|assist))/i.test(t);
 function explain(seat, r, msg = '') {
   const all = `${msg}\n${r.err || ''}`;
   if (r.late) return '等太久沒有回應，已放棄這次發言';
-  // xAI 用 403 permission-denied 回傳「模型拒絕回答」，跟登入或權限無關
-  if (/permission-denied:?[\s\S]{0,40}(i.?m sorry|can.?t (help|assist)|cannot (help|assist))/i.test(all)) return `${seat.name} 拒絕回答這次的內容。登入沒有問題，可能是討論裡有內容觸發了它的安全檢查`;
+  if (refused(all)) return `${seat.name} 的伺服器拒絕回答，換方式試了兩次都一樣。通常不是登入問題。「測試連線」成功的話，可能是討論裡有內容觸發了安全檢查；測試也失敗，請直接打開 ${seat.name} 的官方工具試試`;
   if (/usage.?limit|rate.?limit|quota|too many requests|\b429\b|credits?\b.*(exhaust|run out)/i.test(all)) return `${seat.name} 的訂閱額度暫時用完了，請稍後再試（${tidy(msg || r.err)}）`;
   if (seat.bin === 'codex' && /\b403\b/.test(all)) return `ChatGPT 工作區可能沒有開放 Codex Local，請管理員到工作區設定開啟（${tidy(msg || r.err)}）`;
   if (/for approval|approval request/i.test(all)) return `${seat.name} 想使用工具而被擋下，請按重試`;
@@ -303,8 +306,10 @@ async function chat(req, res) {
   res.writeHead(200, { ...SECURITY, 'Content-Type': 'application/json; charset=utf-8' });
   const beat = setInterval(() => res.write(' '), 15_000), done = o => { if (!res.destroyed) res.end(JSON.stringify(o)); };
   const work = body.work === true, web = body.web === true && !!seat.online;
+  let basic = false;
   const once = async (how, prompt, dir) => {
     let args = how.args(dir, prompt);
+    if (basic) args = seat.plain(args);
     if (web && how === seat) args = seat.online(args, dir);
     const input = typeof how.stdin === 'function' ? how.stdin(prompt) : how.stdin ? prompt : '';
     return exec(seat, model ? seat.pick(args, model) : args, { cwd: dir, input, timeout: work ? 900_000 : web ? 600_000 : TIMEOUT, signal: ac.signal });
@@ -324,8 +329,8 @@ async function chat(req, res) {
     let how = seat, { cut, v: prompt, n } = prepare(seat);
     if (work && cut) return done({ error: '程式碼太長，沒辦法完整送出，請少勾幾個檔案' }); // 只看到一半就改程式，比不改更糟
     if (seat.file) {
-      writeFileSync(path.join(dir, 'prompt.txt'), prompt, { mode: 0o600 });
-      writeFileSync(path.join(dir, 'turn.txt'), work ? '規則、原始碼和你負責的工作都在系統提示裡。請照格式直接交出說明和修改內容。' : '討論紀錄和規則都在系統提示裡。現在輪到你，請直接說出完整的發言內容。', { mode: 0o600 });
+      writeFileSync(path.join(dir, 'turn.txt'), prompt, { mode: 0o600 });
+      writeFileSync(path.join(dir, 'prompt.txt'), '你是 Grok，由 xAI 開發，正在和使用者以及其他 AI 一起討論。請依照訊息裡的說明，直接用文字回答。', { mode: 0o600 });
     }
     let r = await once(how, prompt, dir), p = r.missing ? {} : seat.parse(r.out);
     if (!r.missing && !r.late && !ac.signal.aborted && seat.legacy && r.code !== 0 && !p.text && /flag|input-format|unknown|not defined/i.test(r.err)) {
@@ -333,11 +338,13 @@ async function chat(req, res) {
       how = seat.legacy; ({ cut, v: prompt, n } = prepare(how));
       r = await once(how, prompt, dir); p = how.parse(r.out);
     }
+    // 被拒絕回答時，改用官方預設的系統提示再試一次，也就是跟使用者自己開 Grok 一樣的方式
+    if (!p.text && seat.plain && refused(`${r.err}\n${p.error || ''}`) && !ac.signal.aborted) { basic = true; r = await once(how, prompt, dir); p = seat.parse(r.out); }
     // 想用沒開放的工具時，有些官方工具會取消整次發言。告訴它原因，再給一次機會
     const blocked = () => `${r.err}\n${p.error || ''}`.match(/permission required: (.{1,160}?) was not run/)?.[1];
     let stopped = !p.text && blocked();
     if (stopped && seat.file && !ac.signal.aborted) {
-      writeFileSync(path.join(dir, 'turn.txt'), `上一次你想使用沒有開放的工具（${stopped}），所以發言被取消。這次${web ? '只能搜尋網頁和讀取網頁' : '不要使用任何工具'}，做不到的部分直接說明，並說出完整的發言內容。${work ? '請照規定的格式交出。' : ''}`, { mode: 0o600 });
+      writeFileSync(path.join(dir, 'turn.txt'), `${prompt}\n\n（上一次你想使用沒有開放的工具（${stopped}），所以發言被取消。這次${web ? '只能搜尋網頁和讀取網頁' : '不要使用任何工具'}，做不到的部分直接說明，並說出完整的發言內容。${work ? '請照規定的格式交出。' : ''}）`, { mode: 0o600 });
       r = await once(how, prompt, dir); p = seat.parse(r.out); stopped = !p.text && blocked();
     }
     if (stopped && !ac.signal.aborted) return done({ error: `${seat.name} 想用沒有開放的工具「${tidy(stopped)}」，試了兩次都被擋下` });
@@ -345,7 +352,7 @@ async function chat(req, res) {
     if (r.missing) return done({ error: `找不到 ${seat.bin}，請先安裝 ${seat.name} 的官方工具` });
     if (p.error || typeof p.text !== 'string' || !p.text.trim()) {
       const error = explain(seat, r, p.error);
-      return done({ error, retry: !r.late && /發言失敗|想使用工具|拒絕回答/.test(error) }); // 額度、登入、逾時不自動重試
+      return done({ error, retry: !r.late && /發言失敗|想使用工具/.test(error) }); // 額度、登入、逾時不自動重試
     }
     const seen = reportedModel(r.out, model);
     done({ text: work ? p.text.trim() : redact(p.text.trim()).v, redacted: n, cut, model: seen || model || null, modelFrom: seen ? 'tool' : model ? 'chosen' : null });
