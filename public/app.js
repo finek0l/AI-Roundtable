@@ -172,16 +172,14 @@ ${facts(a)}`
 // 送審和分工用各自的檔案，討論用附件。原始碼太多、一次讀不完時，替每位挑跟工作或題目有關的整個檔案
 function sourceFor(item, a, messages) {
   const top = S.log.find(x => x.id === item.since), own = item.review || item.work || item.plan, files = own ? top?.files || [] : attachments();
-  if (item.review) return files;
-  const code = files.filter(f => f.open), rest = files.filter(f => !f.open), len = t => new TextEncoder().encode(t).length;
-  if (!code.length) return files;
-  const talk = messages.map(m => m.content).join('\n'), about = item.work ? top.work.tasks[a.id] : own ? talk : newest()?.text || '';
-  // Gemini 的官方工具一次只收固定的位元組數，而且要跟討論共用
-  const got = a.id === 'gemini'
-    ? pickSource(code, about, Math.max(87_000, (own ? 174_000 : 150_000) - len(talk)) - rest.reduce((n, f) => n + len(f.text), 0))
-    : pickSource(code, about, SEAT_CODE - rest.reduce((n, f) => n + f.text.length, 0), f => f.text.length + 100);
+  if (item.review) return { files };
+  const code = files.filter(f => f.open), rest = files.filter(f => !f.open);
+  const about = item.work ? top.work.tasks[a.id] : own ? messages.map(m => m.content).join('\n') : newest()?.text || '';
+  // Gemini 的官方工具一次只收固定的位元組數，要跟討論和記憶共用；記憶只有伺服器知道，所以由伺服器依 about 挑
+  if (!code.length || a.id === 'gemini') return { files, about };
+  const got = pickSource(code, about, SEAT_CODE - rest.reduce((n, f) => n + f.text.length, 0), f => f.text.length + 100);
   if (got.left.length) messages[0].content += `\n\n# 這次沒有附上的檔案\n${got.left.join('、')}\n專案太大，一次放不下。不要猜測這些檔案的內容，也不要修改它們；需要時直接說要看哪一個。`;
-  return [...rest, ...got.files];
+  return { files: [...rest, ...got.files], about };
 }
 // 分工定案後直接開工；格式不對或失敗，就換下一位來分配，最多兩位
 function settle(item, m, ctrl) {
@@ -201,16 +199,26 @@ function settle(item, m, ctrl) {
   const tried = [...(item.tried || []), item.agentId], next = active().find(a => !tried.includes(a.id) && !S.log.some(x => x.plan === 'propose' && x.since === top.id && x.agentId === a.id && x.error));
   if (next && tried.length < 2) { queue.push({ type: 'speak', agentId: next.id, since: top.id, plan: 'assign', tried }); paused = false; m.error = `${m.error || '沒有分配成功'}，改由 ${next.name} 分配`; }
 }
+// 到頂沒講成的放回佇列最前面；多位同時到頂時，維持 active() 的順序
+const returned = new WeakSet();
+function putBack(item) {
+  const rank = q => S.agents.findIndex(a => a.id === q.agentId);
+  let at = 0;
+  while (returned.has(queue[at]) && rank(queue[at]) < rank(item)) at++;
+  queue.splice(at, 0, item); returned.add(item);
+}
+// 回傳 'ok' 成功、'fail' 失敗、'capped' 到頂（已放回佇列並暫停）、'cancelled' 被中止或找不到發言者
 async function speak(item) {
   const summary = item.type === 'summary';
   const a = agent(item.agentId) || (summary && active()[0]);
-  if (!a) return;
-  item = { ...item, agentId: a.id };
+  if (!a) return 'cancelled';
+  const lent = !item.agentId; // 整理沒有指定人，這次先記上，放回佇列時再拿掉
+  item.agentId = a.id; // 不複製，talks 和 run() 才看得到同一個物件的 cancel、drop
   const built = buildMessages(item), messages = built.messages || built;
-  const source = sourceFor(item, a, messages);
+  const { files: source, about } = sourceFor(item, a, messages);
   const m = numbered({ id: uid(), who: summary ? 'summary' : 'agent', agentId: a.id, name: a.name, color: a.color, kick: item.kick, round: item.round, blind: item.blind, since: item.since, review: item.review, plan: item.plan, job: item.work, text: '', live: true });
   const ctrl = new AbortController(), talk = { item, ctrl }, from = Date.now();
-  let hint = '思考中，';
+  let hint = '思考中，', capped = ''; // capped：到頂時的說明
   const tick = () => { // 只改這一則的文字，不重畫整個畫面
     m.wait = `${hint}已等 ${Math.floor((Date.now() - from) / 1000)} 秒`;
     const w = nodes.get(m.id)?.querySelector('.wait');
@@ -220,7 +228,7 @@ async function speak(item) {
   render();
   const timer = setInterval(tick, 1000);
   try {
-    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', messages, files: source.map(({ name, text, open }) => ({ name, text, open })) }) })).json();
+    const ask = async () => (await api('/api/chat', { method: 'POST', signal: ctrl.signal, body: JSON.stringify({ seat: a.id, model: a.model || '', did: S.did, web: S.settings.web, work: !!item.work, plain: !!(item.work || item.plan), ask: built.ask || '', about, messages, files: source.map(({ name, text, open }) => ({ name, text, open })) }) })).json();
     let j;
     try { j = await ask(); }
     catch (e) { // 只是斷了一下就自動再試一次
@@ -238,13 +246,23 @@ async function speak(item) {
       j = await ask();
     }
     m.model = j.model || (a.model || null); m.modelFrom = j.modelFrom || null;
-    if (j.error) { m.error = j.error; if (j.fatal || item.kick) paused = true; if (item.kick) queue = []; }
+    if (j.capped) capped = j.error;
+    else if (j.error) { m.error = j.error; if (j.fatal || item.kick) paused = true; if (item.kick) queue = []; }
     else { m.text = j.text; m.note = [j.redacted && `送出前已遮蔽 ${j.redacted} 處疑似機密`, j.cut && '附件太長，這次只讀到部分內容'].filter(Boolean).join('，'); }
   } catch (e) {
     m.error = ctrl.signal.aborted ? '已停止' : LINK[e.link || 'ok'];
     if (!ctrl.signal.aborted) paused = true;
   } finally {
     clearInterval(timer);
+    if (item.drop || capped) { // 不留這則紀錄。這一段不能有 await，否則存檔時可能漏人或重複
+      const back = !item.drop && !item.cancel && !ctrl.signal.aborted;
+      S.log = S.log.filter(x => x !== m && !(back && x.cap));
+      if (back) S.log.push({ id: uid(), who: 'note', cap: true, text: capped });
+      talks.delete(talk);
+      if (back) { if (lent) delete item.agentId; putBack(item); paused = true; }
+      save(); render(); usage();
+      return back ? 'capped' : 'cancelled';
+    }
     if (item.work && m.text && !m.error) {
       const w = readWork(m.text), src = S.log.find(x => x.id === item.since).files;
       m.raw = m.text; m.say = w.say; m.edits = w.edits; m.problems = checkWork(src, w.edits, w.broken);
@@ -267,7 +285,7 @@ async function speak(item) {
     if (!follow && m.text && !m.error) unread++;
     m.live = false; delete m.wait; talks.delete(talk); save(); render(); usage();
   }
-  return !!m.text && !m.error;
+  return m.text && !m.error ? 'ok' : ctrl.signal.aborted ? 'cancelled' : 'fail';
 }
 
 // 這一輪（使用者上次說話之後）每位的發言
@@ -285,12 +303,12 @@ function wrapUp(why) {
   if (skipped) S.log.push({ id: uid(), who: 'note', text: `${why}，提早結束，省下 ${skipped} 次發言` });
 }
 
-// 佇列最前面有幾次發言可以同時進行：同一題的獨立作答或送審，而且每位只算一次
+// 佇列最前面有幾次發言可以同時進行：同一題的獨立作答、送審或分工寫程式，而且每位只算一次
 function together() {
-  const first = queue[0], seen = new Set();
-  if (!first.blind || first.type !== 'speak') return 1;
+  const first = queue[0], seen = new Set(), side = q => q.type === 'speak' && (q.blind || q.work);
+  if (!side(first)) return 1;
   const end = queue.findIndex(q => {
-    if (!q.blind || q.type !== 'speak' || q.since !== first.since || seen.has(q.agentId)) return true;
+    if (!side(q) || !q.work !== !first.work || q.since !== first.since || seen.has(q.agentId)) return true;
     seen.add(q.agentId); return false;
   });
   return end < 0 ? queue.length : end;
@@ -1107,7 +1125,24 @@ $('form').addEventListener('submit', async e => {
   if (problem) { warned = `${problem}。訊息還沒送出，可以改好網址再試，或拿掉網址後送出。`; render(); return; }
   if (submit(text) && input.value === text) setInput('');
 });
-$('pause').onclick = () => { if (paused && !running && !ready()) return; paused = !paused; save(); render(); if (!paused) run(); };
+// 到頂後，使用者按「繼續」才增加發言次數。成功回傳空字串，失敗回傳原因
+let asking = false;
+async function askMore() {
+  try {
+    const r = await api('/api/more', { method: 'POST' });
+    return r.ok ? '' : r.status === 403 ? LINK.expired : '沒有成功增加發言次數，請再按一次「繼續」';
+  } catch { return LINK.off; }
+}
+$('pause').onclick = async () => {
+  if (asking || (paused && !running && !ready())) return;
+  if (paused && S.log.some(m => m.cap)) {
+    asking = true; warned = await askMore(); asking = false;
+    if (warned) { render(); return; }
+    S.log = S.log.filter(m => !m.cap); save(); usage();
+    if (!paused) { render(); return; } // 等待時已經按了停止或送出新訊息
+  }
+  paused = !paused; save(); render(); if (!paused) run();
+};
 $('stop').onclick = () => { queue = []; paused = false; halted = running; talks.forEach(t => t.ctrl.abort()); save(); render(); };
 $('sum').onclick = () => { if (!ready()) return; queue.unshift({ type: 'summary' }); if (queue.length > 1) queue = queue.filter((q, i) => i === 0 || q.type !== 'summary'); paused = false; run(); };
 $('clear').onclick = e => {
