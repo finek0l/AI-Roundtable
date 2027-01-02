@@ -1,9 +1,10 @@
 import { toText, ACCEPT } from './files.js';
 import { addCopy } from './copy.js';
-import { judge, shouldStop } from './rules.js';
+import { judge, shouldStop, stripHead } from './rules.js';
 import { notifyDone } from './notify.js';
 import { repoLink, pickForTalk, MAX_CODE, MAX_BYTES, MAX_FILES, SEAT_CODE, workPrompt, planPrompt, readPlan, pickSource, clashes, readWork, checkWork, exportWork, taskId, workLabel } from './work.js';
 import { backupText } from './backup.js';
+import { findLinks } from './links.js';
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -84,10 +85,18 @@ const earlyOn = () => !S.settings.maxRounds || S.settings.early;
 
 function systemFor(a, item, sum) {
   const others = active().filter(x => x.id !== a.id).map(x => x.name).join('、') || '沒有其他 AI';
+  const versions = new Map(); // 仍在參考的 GitHub 原始碼：專案和版本 → 檔名
+  for (const f of S.log.flatMap(m => m.files || [])) {
+    const sha = !f.off && f.open && f.note?.match(/來自 GitHub ([0-9a-f]+)/)?.[1];
+    if (!sha) continue;
+    const key = `${f.repo ? `${f.repo} ` : ''}版本 ${sha}`;
+    versions.set(key, (versions.get(key) || new Set()).add(f.name));
+  }
   return [
     `你是「${a.name}」，正在一個群組討論中發言。同場的 AI：${others}。另外有一位真人使用者，由他主導討論。`,
     a.role && `你在這場討論的角色：${a.role}`,
     facts(a),
+    versions.size > 0 && `使用者附上的 GitHub 原始碼：${[...versions].map(([v, names]) => versions.size > 1 ? `${v}（${[...names].join('、')}）` : v).join('；')}。`,
     '每則發言前面的「[#序號 名字]」是平台加的，引用別人時可以寫 #序號。你只代表自己發言：不要替別人說話，也不要在開頭寫序號或自己的名字。看到「發言失敗」的紀錄，不要當成同意、反對或沉默。',
     newest() && `# 使用者最新的提問（#${newest().seq}，以這則為準，舊題目只是背景）\n${newest().text.slice(0, 3000)}`,
     sum && `# 最新的討論整理（#${sum.seq}，這是前段討論的背景，與最新提問無關就忽略）\n${sum.text}`,
@@ -285,10 +294,8 @@ async function speak(item) {
       else if (old) { m.note = [m.note, ...m.problems, '這次沒有交出修改，已保留上一份'].filter(Boolean).join('，'); m.problems = []; } // 修正按鈕只留在舊稿上
     }
     if (item.plan === 'assign') settle(item, m, ctrl);
-    m.text = m.text.replace(/^\s*[\[（(\s*#\d+[^\]）)\n]*[\]）)]\s*/, '');
-    // 有些模型仍會在開頭寫上自己的名字，這裡去掉
-    const head = [`[${a.name}]`, `${a.name}：`, `${a.name}:`].find(h => m.text.trimStart().startsWith(h));
-    if (head) m.text = m.text.trimStart().slice(head.length).replace(/^[：:\s]+/, '');
+    // 有些模型仍會在開頭寫上序號或自己的名字，這裡去掉
+    m.text = stripHead(m.text, a.name);
     if (item.review && m.text && !m.error) {
       m.picks = readReview(m.text);
       m.text = m.picks.length ? m.picks.map((p, i) => `${i + 1}. 【${p.level}】${p.file}${p.line ? `:${p.line}` : ''}　${p.problem}${p.fix ? `　建議：${p.fix}` : ''}`).join('\n') : '沒有需要修改的地方。';
@@ -633,30 +640,42 @@ query.onkeydown = e => {
   if (e.key === 'Escape' && searching) { e.preventDefault(); closeFind.click(); }
 };
 
-// 只替換文字節點。使用者的純文字也略過反引號、程式碼區塊和網址。
+// 只替換文字節點，先找網址，再處理網址以外的發言序號。
 function linkRefs(body, m) {
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   const texts = [];
   while (walker.nextNode()) {
     const t = walker.currentNode;
-    if (t.data.includes('#') && !t.parentElement.closest('code,pre,a,button')) texts.push(t);
+    if (!t.parentElement.closest('code,pre,a,button')) texts.push(t);
   }
   for (const t of texts) {
-    const s = t.data, frag = document.createDocumentFragment();
+    const s = t.data, links = findLinks(s);
+    if (!links.length && !s.includes('#')) continue;
+    const frag = document.createDocumentFragment();
     const token = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^\n)]*\)|(?:[a-z][a-z\d+.-]*:\/\/|www\.|\/\/|(?:[\w-]+\.)+[a-z]{2,}\b|(?:\.\.?\/|\/))[^ \t\r\n<>"，。；、！？（）]+|#(\d+)/gi;
+    const appendRefs = text => {
+      let start = 0;
+      for (const x of text.matchAll(token)) {
+        if (!x[1]) continue;
+        const id = seqIds.get(Number(x[1]));
+        if (!id) continue;
+        const b = el('button', { type: 'button', className: 'ref', textContent: x[0], onclick: e => {
+          e.preventDefault(); e.stopPropagation(); goRef(m.id, id);
+        } });
+        b.setAttribute('aria-label', `跳到發言 ${x[0]}`);
+        frag.append(text.slice(start, x.index), b);
+        start = x.index + x[0].length;
+      }
+      if (start < text.length) frag.append(text.slice(start));
+    };
     let start = 0;
-    for (const x of s.matchAll(token)) {
-      if (!x[1]) continue;
-      const id = seqIds.get(Number(x[1]));
-      if (!id) continue;
-      const b = el('button', { type: 'button', className: 'ref', textContent: x[0], onclick: e => {
-        e.preventDefault(); e.stopPropagation(); goRef(m.id, id);
-      } });
-      b.setAttribute('aria-label', `跳到發言 ${x[0]}`);
-      frag.append(s.slice(start, x.index), b);
-      start = x.index + x[0].length;
+    for (const link of links) {
+      appendRefs(s.slice(start, link.start));
+      frag.append(el('a', { href: link.url, target: '_blank', rel: 'noopener noreferrer', textContent: link.url }));
+      start = link.end;
     }
-    if (start) { frag.append(s.slice(start)); t.replaceWith(frag); }
+    appendRefs(s.slice(start));
+    if (frag.childElementCount) t.replaceWith(frag);
   }
 }
 function msgActs(n, body, m) {
@@ -944,11 +963,11 @@ async function describe(data) {
 }
 async function addFiles(list) {
   for (const file of list) {
-    if (tray.length >= 8) { warned = '一次最多附加 8 個檔案。'; render(); break; }
+    if (tray.filter(x => !x.open).length >= 8) { warned = '一次最多附加 8 個檔案。'; render(); break; } // open：專案原始碼另有上限，不算在內
     const f = { name: (file.name || '貼上的圖片.png').slice(-120), busy: true }; tray.push(f); drawTray();
     try {
       const r = await toText(file, describe);
-      const used = attachments().reduce((n, x) => n + x.text.length, 0) + tray.reduce((n, x) => n + (x.text?.length || 0), 0);
+      const used = [...attachments(), ...tray].reduce((n, x) => n + (x.open ? 0 : x.text?.length || 0), 0);
       if (used + r.text.length > TOTAL) throw new Error('附件總字數太多，請先移除或停止參考其他檔案');
       f.text = r.text; f.note = r.note;
     } catch (e) { f.error = e.message || '讀取失敗'; }
