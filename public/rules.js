@@ -19,6 +19,15 @@ export function judge(text, { round, previous = '', short = false } = {}) {
   return out;
 }
 
+// 去掉 AI 在開頭模仿的平台標籤和自己的名字。一般編號、提到別人的標籤和 JSON 陣列都要保留
+export function stripHead(text, name) {
+  const tag = text.match(/^\s*(?:\[#\d+(?:\s+([^\]\n]+))?\]|（#\d+）|\(#\d+\))\s*/);
+  const own = tag && (tag[1] === undefined || tag[1].replace(/，第\s*\d+\s*輪$/, '').trim() === name);
+  const out = own ? text.slice(tag[0].length) : text, rest = out.trimStart();
+  const head = [`[${name}]`, `${name}：`, `${name}:`].find(h => rest.startsWith(h));
+  return head ? rest.slice(head.length).replace(/^[：:\s]+/, '') : out;
+}
+
 // 舊紀錄沒有 more，以 !done 代替
 const more = s => s.more ?? !s.done;
 

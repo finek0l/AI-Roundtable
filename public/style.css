@@ -176,6 +176,9 @@ dialog::backdrop{background:#0008}
 .code-copy{position:absolute;top:6px;right:6px;background:var(--card);border-color:var(--line)}
 .check.notify{cursor:pointer}
 .check.notify span{min-width:0;overflow-wrap:anywhere}
+.msg .body a{color:var(--act);text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.msg.user .body a{color:var(--onact)}
+.msg.user .body a:focus-visible{outline-color:var(--onact)}
 /* 手機和減少動態的規則要留在最後，才不會被前面的規則蓋掉 */
 @media(max-width:820px){
  body{grid-template-columns:minmax(0,1fr)}
